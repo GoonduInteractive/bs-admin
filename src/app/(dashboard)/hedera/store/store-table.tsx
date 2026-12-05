@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { formatCount, formatDate, formatHbar } from "@/lib/format";
-import { estimateHbar, formatPrice, supplyLabel } from "@/lib/hedera/catalogue";
+import { formatPrice, itemHbar, supplyLabel } from "@/lib/hedera/catalogue";
 import { hashscanUrl } from "@/lib/hedera/links";
 import { ASSET_COLLECTION, ASSET_FAMILY, ASSET_RARITY, STORE_ITEM_STATE } from "@/lib/labels";
 import { ASSET_RARITIES, type HbarRate, type HederaNetwork, type StoreItem, type StoreItemState } from "@/types/hedera";
@@ -48,17 +48,21 @@ function RowMenu({ row, network }: { row: StoreRow; network: HederaNetwork }) {
           >
             {publish ? "Publish" : "Unpublish"}
           </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem render={<a href={hashscanUrl(network, "token", row.tokenId)} target="_blank" rel="noreferrer" />}>
-            {ASSET_COLLECTION[row.family]} collection on HashScan
-          </DropdownMenuItem>
+          {row.tokenId && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem render={<a href={hashscanUrl(network, "token", row.tokenId)} target="_blank" rel="noreferrer" />}>
+                {ASSET_COLLECTION[row.family]} collection on HashScan
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
   );
 }
 
-export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; rate: HbarRate; network: HederaNetwork; saved?: string }) {
+export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; rate: HbarRate | null; network: HederaNetwork; saved?: string }) {
   // Back from the form: say it saved, once.
   useEffect(() => {
     const item = saved && rows.find((r) => r.id === saved);
@@ -103,12 +107,12 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
         r.price ? (
           <span>
             <span className="block font-medium tabular">{formatPrice(r.price)}</span>
-            <span className="block text-xs text-muted-foreground tabular">≈ {formatHbar(estimateHbar(r.price, rate))}</span>
+            {itemHbar(r, rate) !== null && <span className="block text-xs text-muted-foreground tabular">≈ {formatHbar(itemHbar(r, rate) ?? 0)}</span>}
           </span>
         ) : (
           <span className="text-muted-foreground">Free on wallet link</span>
         ),
-      sortValue: (r) => (r.price ? estimateHbar(r.price, rate) : 0),
+      sortValue: (r) => itemHbar(r, rate) ?? r.price?.amount ?? 0,
       csv: (r) => (r.price ? formatPrice(r.price) : "Free"),
     },
     { id: "supply", header: "Supply", cell: (r) => <span className="tabular">{supplyLabel(r)}</span>, csv: (r) => supplyLabel(r) },

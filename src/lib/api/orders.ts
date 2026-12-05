@@ -25,10 +25,13 @@ export const API_ORDER_STATUS = {
   refunded: "refunded",
 } as const satisfies Record<ApiOrderStatus, OrderStatus>;
 
-const API_METHOD = { paystack: "paystack", bank_transfer: "bankTransfer" } as const satisfies Record<string, PaymentMethod>;
+/** How an order was paid (`payment_method`), and which rail a payment went through (`provider`): HBAR goes through NOWPayments. */
+const API_METHOD = { paystack: "paystack", bank_transfer: "bankTransfer", hbar: "hbar" } as const satisfies Record<string, PaymentMethod>;
+const API_PROVIDER = { paystack: "paystack", bank_transfer: "bankTransfer", nowpayments: "hbar" } as const satisfies Record<string, PaymentMethod>;
 
 const orderStatus = z.enum(Object.keys(API_ORDER_STATUS) as [keyof typeof API_ORDER_STATUS]);
 const paymentMethod = z.enum(Object.keys(API_METHOD) as [keyof typeof API_METHOD]);
+const paymentProvider = z.enum(Object.keys(API_PROVIDER) as [keyof typeof API_PROVIDER]);
 
 /**
  * A line's product - its title and picture - and whether it ships come in its
@@ -103,7 +106,7 @@ const apiTransaction = z.object({
   direction: z.enum(["credit", "debit"]),
   status: z.enum(["pending", "initiated", "succeeded", "failed"]),
   purpose: z.enum(["order", "tournament_entry"]),
-  provider: paymentMethod,
+  provider: paymentProvider,
   provider_ref: z.string(),
   amount_minor: z.coerce.number(),
   created_at: z.string(),
@@ -183,7 +186,7 @@ function toTransaction(t: z.output<typeof apiTransaction>, i: number): Transacti
     direction: t.direction === "credit" ? "in" : "out",
     amount: naira(t.amount_minor),
     status: API_TXN_STATUS[t.status],
-    method: API_METHOD[t.provider],
+    method: API_PROVIDER[t.provider],
     party: { name: t.customer?.full_name ?? "Unknown", email: t.customer?.email ?? "" },
     ...((t.order_id || t.tournament_id) && { relatedId: (t.order_id || t.tournament_id)! }),
     createdAt: t.created_at,

@@ -13,7 +13,9 @@ export function identityRequired(p: Pick<PrizePayout, "hbar">, threshold: number
 }
 
 /** The identity check as the admin sees it: what the player sent, read against the threshold. */
-export function identityStatus(p: Pick<PrizePayout, "hbar" | "identity">, threshold: number): IdentityStatus {
+export function identityStatus(p: Pick<PrizePayout, "hbar" | "identity" | "reportedIdentity">, threshold: number): IdentityStatus {
+  // Live, the backend says, having applied the threshold itself.
+  if (p.reportedIdentity) return p.reportedIdentity;
   // Once verified it stays verified, whatever the threshold does later.
   if (p.identity.state === "verified") return "verified";
   if (!identityRequired(p, threshold)) return "notNeeded";
@@ -43,8 +45,10 @@ export function readyToApprove(p: PrizePayout, threshold: number): boolean {
  * payment the gateway never confirmed is checked again on the Mirror Node;
  * HBAR that came in short or late goes back; a failed payout is retried.
  */
-export function jobActions(job: Pick<HederaJob, "problem" | "via" | "status">): JobAction[] {
+export function jobActions(job: Pick<HederaJob, "problem" | "via" | "status" | "actions">): JobAction[] {
   if (job.status !== "open") return [];
+  // Live, the routes the API has for this kind of job.
+  if (job.actions) return job.actions;
   switch (job.problem) {
     case "mintFailed":
       return job.via === "purchase" ? ["retry", "refund"] : ["retry"];

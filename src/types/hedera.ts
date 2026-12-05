@@ -4,8 +4,10 @@
  * payout approvals, Hedera jobs and the treasury, plus the prize type on the
  * tournament form.
  *
- * NONE OF THE ENDPOINTS EXISTS YET. The admin runs these screens on the mock
- * in `lib/api/hedera-mock.ts`, behind `HEDERA_MOCK=1` (`lib/hedera/mode.ts`).
+ * Live (`HEDERA_MODE=live`), `lib/api/hedera-live.ts` maps the API's
+ * `/v1/admin/hedera/*` replies (their DTOs are in the spec since the update
+ * of 2026-12-04) onto these; in mock mode `lib/api/hedera-mock.ts` serves
+ * them (`lib/hedera/mode.ts`).
  * The shapes follow the website's (`beyond-service-hedera`,
  * `src/types/hedera.ts`) wherever both sides see the same thing, so one
  * backend reply can serve both: a published `StoreItem` is the website's
@@ -68,12 +70,27 @@ export type StoreItem = {
   publishedAt: string | null;
   /** Bought (for sale) or claimed (free), all time. */
   sold: number;
+  /** Live: the backend's HBAR estimate for the price, when it sends one. */
+  hbarEstimate?: number | null;
+  /** Live: where the backend says it stands, which `storeItemState` reads instead of working it out. */
+  state?: StoreItemState;
   createdAt: string;
   updatedAt: string;
 };
 
 /** Where an item stands on the store right now, worked out from the item and the time. */
 export type StoreItemState = "draft" | "scheduled" | "live" | "soldOut" | "ended" | "unpublished";
+
+/** The catalogue's stat cards. */
+export type StoreStats = {
+  live: number;
+  scheduled: number;
+  drafts: number;
+  soldOut: number;
+  endingSoon: number;
+  salesThisMonth: number;
+  hbarThisMonth: number;
+};
 
 /** What the admin sends to add an item or change one. The asset ID and collection come from the name and family. */
 export type StoreItemDraft = Pick<
@@ -84,20 +101,61 @@ export type StoreItemDraft = Pick<
   editionSize: number | null;
 };
 
-/** The gateway's rate, for the catalogue's HBAR estimates: naira or dollars per HBAR. */
-export type HbarRate = { NGN: number; USD: number; at: string };
+/**
+ * The rate behind the catalogue's HBAR estimates: naira or dollars per HBAR.
+ * Live, the naira rate is the treasury setting every quote uses; the API keeps
+ * no dollar rate, so `USD` is null unless a dollar-priced item's estimate
+ * gives it away.
+ */
+export type HbarRate = { NGN: number; USD: number | null; at: string };
+
+/**
+ * An HTS collection: one per family, every exclusive of that family mints into
+ * it. Registered once with the token Goondu created; the token never changes.
+ */
+export type HederaCollection = {
+  family: AssetFamily;
+  name: string;
+  tokenId: string;
+  /** The game that recognises it, as the website prints it. */
+  recognisedBy: string | null;
+  metadataUri: string | null;
+  /** Exclusives in it; null when the API doesn't say. */
+  items: number | null;
+  createdAt: string;
+};
+
+/**
+ * What the admin sends to create a collection, register one made elsewhere,
+ * or change one (the family and token are then fixed). `tokenId` is only
+ * read when registering: creating, the chain gives the token its ID.
+ */
+export type CollectionDraft = { family: AssetFamily; tokenId: string; name: string; recognisedBy: string; metadataUri: string };
+
+/**
+ * How the Collections dialog saves: `create` makes the token on Hedera and
+ * registers it in one step (the default); `register` takes a token made
+ * outside the admin, which the API checks on Hedera first; `update` changes
+ * what players read about one already there.
+ */
+export type CollectionSave = "create" | "register" | "update";
 
 /* ---- Prize payouts ------------------------------------------------------ */
 
-/** How a tournament pays, set per tournament by an admin. The website reads the same three words. */
+/**
+ * How a tournament pays, set per tournament by an admin. The API's
+ * `prize_paid_in` says `cash`, `hbar` or `cash_hbar`; `both` is the last.
+ */
 export type TournamentPrizeType = "cash" | "hbar" | "both";
 export const TOURNAMENT_PRIZE_TYPES: readonly TournamentPrizeType[] = ["cash", "hbar", "both"];
 
 /**
  * A tournament's HBAR prize. The admin sets a pool, and the tournament's prize
  * split (the same shares as the cash pool) divides it, tiered by place (the
- * team, 2026-11-23). `hbar` is that division, 1st place first, worked out on
- * save: it's what the website and the payouts read. Empty for cash only.
+ * team, 2026-11-23). `hbar` is that division, 1st place first, as the API
+ * works it out to the tinybar (`payout_hbar`); the form previews it to the
+ * hundredth. Empty for cash only. The pool is declared in HBAR, never
+ * converted from naira.
  */
 export type TournamentHederaPrize = { type: TournamentPrizeType; hbarPool: number; hbar: number[] };
 
@@ -105,10 +163,11 @@ export type TournamentHederaPrize = { type: TournamentPrizeType; hbarPool: numbe
 export type LinkedWallet = {
   /** Hedera account ID, `0.0.x`. Public on the network. */
   accountId: string;
-  door: "existing" | "embedded";
+  /** Not on the live payout: the API gives the account only. */
+  door?: "existing" | "embedded";
   /** HashPack, or the embedded wallet's sign-in: Google or email. */
-  provider: string;
-  linkedAt: string;
+  provider?: string;
+  linkedAt?: string;
 };
 
 /**
@@ -136,10 +195,12 @@ export type IdentityStatus = "notNeeded" | "waiting" | "toReview" | "verified" |
  * while their identity check is needed and not verified, `pending` for
  * awaiting approval, held and sending, then `sent` or `failed`.
  */
-export type PayoutStatus = "awaitingApproval" | "held" | "sending" | "sent" | "failed";
+export type PayoutStatus = "awaitingApproval" | "held" | "sending" | "sent" | "failed" | "rejected";
 
 export type PrizePayout = {
   id: string;
+  /** The payout's reference, "PO-0007" (live). */
+  ref?: string;
   /** From the game backend's results feed. */
   tournament: { id: string; name: string };
   place: number;
@@ -148,17 +209,23 @@ export type PrizePayout = {
   /** Null: the winner hasn't linked a wallet yet, so there is nowhere to pay. */
   wallet: LinkedWallet | null;
   identity: IdentitySubmission;
+  /**
+   * Live: the identity check's status as the backend works it out (it applies
+   * the threshold itself). The admin's `identityStatus` reads it when present.
+   */
+  reportedIdentity?: IdentityStatus;
   status: PayoutStatus;
   /** When the results were confirmed and the payout was created. */
   createdAt: string;
   updatedAt: string;
-  hold?: { reason: string; by: string; at: string };
+  /** Live, the API says when, not who or why. */
+  hold?: { reason?: string; by?: string; at: string };
   approvedBy?: string;
   approvedAt?: string;
   /** The transfer, once it's on the network. */
   txId: string | null;
   sentAt?: string;
-  /** The last error, when it failed. */
+  /** The last error, when it failed; the admin's reason, when it was rejected. */
   failure?: string;
   /**
    * Paid by hand, when the automated payout couldn't (the team, 2026-11-23):
@@ -179,8 +246,11 @@ export type JobKind = "mint" | "payment" | "payout";
  */
 export type JobProblem = "mintFailed" | "paymentUnconfirmed" | "underpaid" | "paidAfterExpiry" | "payoutFailed";
 
-/** What an admin can ask for. Which ones a job offers depends on its problem (`jobActions`). */
-export type JobAction = "retry" | "recheck" | "refund";
+/**
+ * What an admin can ask for. Which ones a job offers depends on its problem
+ * (`jobActions`). `accept`: take a short or late payment as paid (live only).
+ */
+export type JobAction = "retry" | "recheck" | "refund" | "accept";
 
 export type JobStatus = "open" | "working" | "resolved";
 
@@ -212,6 +282,8 @@ export type HederaJob = {
   updatedAt: string;
   /** While an admin's action runs. */
   working?: { action: JobAction; by: string; since: string };
+  /** Live: what the API offers for this job, which `jobActions` reads instead of working it out. */
+  actions?: JobAction[];
   /** How it was closed. `paidManually`: a failed payout an admin paid by hand from Payouts. */
   resolution?: { action: JobAction | "paidManually"; by: string; at: string; txId: string | null };
 };
@@ -226,6 +298,8 @@ export type TreasuryMovement = {
   kind: TreasuryMovementKind;
   hbar: number;
   label: string;
+  /** The order or payout it belongs to, "HO-20944" (live). */
+  ref?: string;
   at: string;
   txId: string | null;
 };
@@ -247,12 +321,18 @@ export type Treasury = {
    * team, 2026-11-23: ₦20,000 by card, ₦19,500 in HBAR). The website reads it.
    */
   hbarDiscountPct: number;
+  /** Naira per HBAR: the rate behind every quote and estimate. Null until one is set or synced. */
+  hbarPriceNgn: number | null;
+  /** On: the backend follows the market, every 5 minutes. Off: `hbarPriceNgn` holds until an admin changes it. */
+  hbarRateAutoSync: boolean;
+  /** When the rate last changed, by hand or by the sync. */
+  hbarRateUpdatedAt: string | null;
   /** Payouts approved but not yet on the network, plus those waiting for approval. */
   committed: { sending: number; awaitingApproval: number };
   updatedAt: string;
 };
 
-export type TreasurySettings = Pick<Treasury, "alertBelow" | "identityThreshold" | "hbarDiscountPct">;
+export type TreasurySettings = Pick<Treasury, "alertBelow" | "identityThreshold" | "hbarDiscountPct" | "hbarPriceNgn" | "hbarRateAutoSync">;
 
 /** What the layout needs for its badges and notices. */
 export type HederaSummary = {

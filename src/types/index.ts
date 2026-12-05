@@ -9,6 +9,8 @@
  * string - the same rule the public site follows. Dates are ISO strings.
  */
 
+import type { TournamentHederaPrize } from "./hedera";
+
 /* ------------------------------------------------------------------ */
 /* Shared                                                              */
 /* ------------------------------------------------------------------ */
@@ -291,7 +293,8 @@ export type OrderStatus = "awaitingPayment" | "pending" | "processing" | "inTran
 /** The API's own statuses. `OrderStatus` folds `paid` into `pending`, and `fulfilled` into `delivered`. */
 export type ApiOrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancelled" | "refunded" | "processing" | "in_transit" | "delivered";
 /** `paystack` is what the API reports: Paystack takes cards, transfers and USSD alike. */
-export type PaymentMethod = "paystack" | "bankTransfer" | "card";
+/** `hbar`: paid in HBAR through the NOWPayments gateway (the website's HBAR checkout). */
+export type PaymentMethod = "paystack" | "bankTransfer" | "card" | "hbar";
 
 /** One line of an order. The API sends a SKU but no product name or picture yet, so `name` may be the SKU and `image` absent. */
 export type OrderLine = {
@@ -570,6 +573,13 @@ export type Tournament = {
   qualifier?: { cutoff: number; entries: { rank: number; playerId: string; handle: string; points: number; through: boolean }[] };
   /** The rounds the field will play, before the bracket is drawn. */
   projected?: { label: string; matches: number }[];
+  /**
+   * How it pays: cash, HBAR or both, with the HBAR pool and each place's
+   * HBAR share as the API works it out (`prize_paid_in`, `hbar_pool`,
+   * `payout_hbar`, since 2026-12-05). On a save, present only when the
+   * form had the prize fields; absent, the API keeps what it had.
+   */
+  hederaPrize?: TournamentHederaPrize;
 };
 
 /* ------------------------------------------------------------------ */

@@ -2,16 +2,18 @@ import "server-only";
 import { assetIdFor } from "@/lib/hedera/catalogue";
 import { approvalBlocker, jobActions, refundAmount } from "@/lib/hedera/payouts";
 import type {
+  CollectionDraft,
+  HbarRate,
+  HederaCollection,
   HederaJob,
   JobAction,
   PrizePayout,
   StoreItem,
   StoreItemDraft,
-  TournamentHederaPrize,
   TreasuryMovement,
   TreasurySettings,
 } from "@/types/hedera";
-import { GAME, MOCK_COLLECTIONS, MOCK_TREASURY, seed, txIdAt, type MockState } from "./hedera-mock-data";
+import { GAME, MOCK_RATE, MOCK_TREASURY, seed, txIdAt, type MockState } from "./hedera-mock-data";
 
 /**
  * A stand-in for the Hedera service and the website backend's Hedera admin
@@ -141,17 +143,16 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
   if (id && !existing) throw new Error("That item is no longer in the catalogue.");
 
   if (existing) {
-    if (draft.editionSize !== null && draft.editionSize < existing.sold) {
-      throw new Error(`${existing.sold.toLocaleString("en-NG")} have already gone to players, so the edition can't be smaller than that.`);
-    }
+    // As the API: free or for sale is fixed at creation, and the edition size once it has been on the store.
+    const sizeChanged = (existing.supply?.total ?? null) !== draft.editionSize;
+    if (sizeChanged && existing.publishedAt) throw new Error("The edition size is fixed once the item has been on the store.");
     Object.assign(existing, {
       name: draft.name,
       description: draft.description,
       rarity: draft.rarity,
       image: draft.image,
       imageAlt: draft.imageAlt,
-      access: draft.access,
-      price: draft.price,
+      price: existing.access === "sale" ? draft.price : null,
       supply: draft.editionSize === null ? null : { total: draft.editionSize, remaining: draft.editionSize - existing.sold },
       saleStartsAt: draft.saleStartsAt,
       saleEndsAt: draft.saleEndsAt,
@@ -162,6 +163,8 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
     return clone(existing);
   }
 
+  const collection = s.collections.find((c) => c.family === draft.family);
+  if (!collection) throw new Error(`Register the ${draft.family} collection first: there's nothing to mint it into.`);
   const newId = assetIdFor(draft.family, draft.name);
   if (s.items.some((i) => i.id === newId)) throw new Error(`There's already an item with the asset ID ${newId}. Give this one another name.`);
   const created: StoreItem = {
@@ -172,12 +175,12 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
     rarity: draft.rarity,
     image: draft.image,
     imageAlt: draft.imageAlt,
-    games: [GAME],
+    games: [collection.recognisedBy ?? GAME],
     access: draft.access,
     price: draft.price,
     supply: draft.editionSize === null ? null : { total: draft.editionSize, remaining: draft.editionSize },
     saleEndsAt: draft.saleEndsAt,
-    tokenId: MOCK_COLLECTIONS[draft.family],
+    tokenId: collection.tokenId,
     saleStartsAt: draft.saleStartsAt,
     published: draft.published,
     publishedAt: draft.published ? iso(now) : null,
@@ -318,7 +321,52 @@ export async function act(id: string, action: JobAction, by: string): Promise<He
   return clone(j);
 }
 
+/* ---- Collections ------------------------------------------------------- */
+
+export async function collections(): Promise<HederaCollection[]> {
+  const s = db();
+  return s.collections.map((c) => ({ ...clone(c), items: s.items.filter((i) => i.family === c.family).length }));
+}
+
+export async function registerCollection(d: CollectionDraft): Promise<HederaCollection> {
+  const s = db();
+  if (s.collections.some((c) => c.family === d.family)) throw new Error("That family already has a collection. Its token can't change.");
+  const made: HederaCollection = {
+    family: d.family,
+    name: d.name.trim() || { skin: "Skins", weapon: "Weapons", character: "Characters" }[d.family],
+    tokenId: d.tokenId,
+    recognisedBy: d.recognisedBy.trim() || null,
+    metadataUri: d.metadataUri.trim() || null,
+    items: 0,
+    createdAt: new Date().toISOString(),
+  };
+  s.collections.push(made);
+  return clone(made);
+}
+
+/** As the API's one-step create: a token ID made up here, and the family's own collection back if it has one. */
+export async function createCollection(d: CollectionDraft): Promise<HederaCollection> {
+  const had = db().collections.find((c) => c.family === d.family);
+  if (had) return clone(had);
+  return registerCollection({ ...d, tokenId: `0.0.${11_700_000 + Math.floor(Math.random() * 99_999)}` });
+}
+
+export async function updateCollection(d: CollectionDraft): Promise<HederaCollection> {
+  const c = db().collections.find((x) => x.family === d.family);
+  if (!c) throw new Error("That collection isn't registered.");
+  if (d.name.trim()) c.name = d.name.trim();
+  if (d.recognisedBy.trim()) c.recognisedBy = d.recognisedBy.trim();
+  if (d.metadataUri.trim()) c.metadataUri = d.metadataUri.trim();
+  return clone(c);
+}
+
 /* ---- The treasury ----------------------------------------------------- */
+
+/** Naira per HBAR from the treasury's setting; dollars at the mock's fixed rate. */
+export async function rate(): Promise<HbarRate> {
+  const t = db().treasury;
+  return { NGN: t.hbarPriceNgn ?? 0, USD: MOCK_RATE.USD, at: t.hbarRateUpdatedAt ?? t.updatedAt };
+}
 
 export async function treasury() {
   const s = db();
@@ -332,18 +380,11 @@ export async function treasury() {
 }
 
 export async function saveSettings(settings: TreasurySettings): Promise<void> {
-  const s = db();
-  Object.assign(s.treasury, settings, { updatedAt: new Date().toISOString() });
+  const t = db().treasury;
+  const now = new Date().toISOString();
+  // With the sync on, the market sets the rate: the typed one is ignored, as the API does.
+  const { hbarPriceNgn, ...rest } = settings;
+  const price = settings.hbarRateAutoSync ? t.hbarPriceNgn : hbarPriceNgn;
+  const rateMoved = price !== t.hbarPriceNgn || settings.hbarRateAutoSync !== t.hbarRateAutoSync;
+  Object.assign(t, rest, { hbarPriceNgn: price, updatedAt: now }, rateMoved && { hbarRateUpdatedAt: now });
 }
-
-/* ---- Tournament prizes ------------------------------------------------ */
-
-export async function tournamentPrize(tournamentId: string): Promise<TournamentHederaPrize> {
-  return clone(db().prizes[tournamentId] ?? CASH_ONLY);
-}
-
-export async function saveTournamentPrize(tournamentId: string, prize: TournamentHederaPrize): Promise<void> {
-  db().prizes[tournamentId] = clone(prize.type === "cash" ? CASH_ONLY : prize);
-}
-
-const CASH_ONLY: TournamentHederaPrize = { type: "cash", hbarPool: 0, hbar: [] };

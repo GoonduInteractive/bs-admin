@@ -1,15 +1,30 @@
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, PlugZap } from "lucide-react";
 import { notFound } from "next/navigation";
+import { EmptyState } from "@/components/shared/empty-state";
+import { unconfigured } from "@/lib/api/hedera-live";
 import { HEDERA_MODE } from "@/lib/hedera/mode";
 
 /**
- * The Hedera screens. Off (no `HEDERA_MOCK=1`), every address under /hedera
- * is the dashboard's 404, as if the section didn't exist. On, every page
+ * The Hedera screens. Off (no `HEDERA_MODE`), every address under /hedera is
+ * the dashboard's 404, as if the section didn't exist. On the mock, every page
  * says plainly that it's mock data, so nobody approves a payout here thinking
- * HBAR moved.
+ * HBAR moved. Live, it's the real thing and says nothing, unless the backend's
+ * Hedera service isn't configured yet: then every page says so, in the
+ * backend's words, instead of a generic "couldn't load".
  */
-export default function HederaLayout({ children }: { children: React.ReactNode }) {
+export default async function HederaLayout({ children }: { children: React.ReactNode }) {
   if (HEDERA_MODE === "off") notFound();
+  if (HEDERA_MODE === "live") {
+    const notReady = await unconfigured();
+    if (!notReady) return children;
+    return (
+      <EmptyState
+        icon={PlugZap}
+        title="Hedera isn't set up on the server yet"
+        description={`The API answered: "${notReady}". These pages work once the backend team configures its Hedera service; nothing here needs changing.`}
+      />
+    );
+  }
 
   return (
     <>

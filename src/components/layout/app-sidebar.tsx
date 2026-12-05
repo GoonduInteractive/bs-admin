@@ -58,7 +58,8 @@ export function AppSidebar({ badges = {}, hedera = false }: { badges?: Badges; /
             width={96}
             height={34}
             priority
-            className="h-auto w-24 group-data-[collapsible=icon]:hidden"
+            // Both sides fixed, as the attributes: an auto height snaps to 34.5 at 125% display scaling and Next warns.
+            className="h-[34px] w-24 object-contain group-data-[collapsible=icon]:hidden"
           />
           <span className="hidden font-display text-2xl leading-none font-semibold text-signal group-data-[collapsible=icon]:block">
             BS

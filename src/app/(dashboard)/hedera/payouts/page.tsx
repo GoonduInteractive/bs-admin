@@ -1,9 +1,9 @@
-import { requireHedera } from "@/lib/hedera/mode";
+import { HEDERA_LIVE, HEDERA_MANUAL_PAYOUTS, requireHedera } from "@/lib/hedera/mode";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
-import { getPayouts, getTreasury } from "@/lib/api/hedera";
+import { getPayouts, getTreasuryAccount, hederaReady } from "@/lib/api/hedera";
 import { formatCount, formatHbar } from "@/lib/format";
 import { approvalBlocker, identityStatus } from "@/lib/hedera/payouts";
 import { RefreshWhile } from "../refresh-while";
@@ -22,7 +22,9 @@ const month = (at: string) => new Date(Date.parse(at) + 3_600_000).toISOString()
  */
 export default async function PayoutsPage() {
   requireHedera();
-  const [payouts, { treasury }] = await Promise.all([getPayouts(), getTreasury()]);
+  // The layout shows why when the backend's Hedera service is off; nothing here to read.
+  if (!(await hederaReady())) return null;
+  const [payouts, treasury] = await Promise.all([getPayouts(), getTreasuryAccount()]);
   const threshold = treasury.identityThreshold;
   const rows: PayoutRow[] = payouts
     .map((p) => ({ ...p, identityStatus: identityStatus(p, threshold), blocker: approvalBlocker(p, threshold) }))
@@ -72,7 +74,7 @@ export default async function PayoutsPage() {
         <StatCard label="Sent this month" value={formatHbar(sum(sent))} footer={`${formatCount(sent.length)} ${sent.length === 1 ? "prize" : "prizes"}`} />
       </div>
 
-      <PayoutsTable rows={rows} network={treasury.network} free={free} />
+      <PayoutsTable rows={rows} network={treasury.network} free={free} can={{ rejectAndRetry: HEDERA_LIVE, payByHand: HEDERA_MANUAL_PAYOUTS }} />
     </>
   );
 }

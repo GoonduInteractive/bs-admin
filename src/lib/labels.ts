@@ -91,6 +91,7 @@ export const PAYMENT_METHOD: Record<PaymentMethod, string> = {
   paystack: "Paystack",
   bankTransfer: "Bank transfer",
   card: "Card",
+  hbar: "HBAR",
 };
 
 export const PRODUCT_STATUS: Record<ProductStatus, Labelled> = {
@@ -232,7 +233,7 @@ export const ROUND: Record<RoundKey, string> = {
   finals: "Final",
 };
 
-/* ---- Hedera (behind HEDERA_MOCK; see lib/hedera/mode.ts) ---------------- */
+/* ---- Hedera (behind HEDERA_MODE; see lib/hedera/mode.ts) ---------------- */
 
 export const STORE_ITEM_STATE: Record<StoreItemState, Labelled> = {
   draft: { label: "Draft", tone: "neutral", hint: "Never been on the store" },
@@ -267,6 +268,7 @@ export const PAYOUT_STATUS: Record<PayoutStatus, Labelled> = {
   sending: { label: "Sending", tone: "info", hint: "Approved; the Hedera service is sending it" },
   sent: { label: "Sent", tone: "success" },
   failed: { label: "Failed", tone: "danger", hint: "The network refused it. Retry from Hedera jobs." },
+  rejected: { label: "Rejected", tone: "neutral", hint: "An admin turned it down; nothing will be sent" },
 };
 
 export const IDENTITY_STATUS: Record<IdentityStatus, Labelled> = {
@@ -305,6 +307,7 @@ export const JOB_ACTION: Record<JobAction, { label: string; working: string; don
   retry: { label: "Retry", working: "Retrying", done: "Retried" },
   recheck: { label: "Check again", working: "Checking the Mirror Node", done: "Confirmed on the Mirror Node" },
   refund: { label: "Refund", working: "Refunding", done: "Refunded" },
+  accept: { label: "Accept as paid", working: "Accepting", done: "Accepted" },
 };
 
 export const MOVEMENT_KIND: Record<TreasuryMovementKind, string> = {

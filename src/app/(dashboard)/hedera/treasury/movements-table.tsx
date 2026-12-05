@@ -13,7 +13,17 @@ export function MovementsTable({ rows, network }: { rows: TreasuryMovement[]; ne
   const columns: Column<TreasuryMovement>[] = [
     { id: "at", header: "When", cell: (m) => <span className="text-muted-foreground">{formatDateTime(m.at)}</span>, sortValue: (m) => m.at, csv: (m) => m.at },
     { id: "kind", header: "Kind", cell: (m) => MOVEMENT_KIND[m.kind], sortValue: (m) => m.kind, csv: (m) => MOVEMENT_KIND[m.kind] },
-    { id: "label", header: "What", cell: (m) => m.label, csv: (m) => m.label },
+    {
+      id: "label",
+      header: "What",
+      cell: (m) => (
+        <span>
+          <span className="block">{m.label}</span>
+          {m.ref && <span className="block font-mono text-xs text-muted-foreground">{m.ref}</span>}
+        </span>
+      ),
+      csv: (m) => (m.ref ? `${m.label} (${m.ref})` : m.label),
+    },
     {
       id: "hbar",
       header: "HBAR",
@@ -35,7 +45,7 @@ export function MovementsTable({ rows, network }: { rows: TreasuryMovement[]; ne
       cell: (m) =>
         m.txId ? (
           <a href={hashscanUrl(network, "transaction", m.txId)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-xs text-signal hover:underline">
-            {m.txId.split("@")[1]}
+            {m.txId.includes("@") ? m.txId.split("@")[1] : m.txId}
             <ExternalLink className="size-3" />
           </a>
         ) : (
@@ -57,7 +67,7 @@ export function MovementsTable({ rows, network }: { rows: TreasuryMovement[]; ne
       rows={rows}
       columns={columns}
       getRowId={(m) => m.id}
-      searchText={(m) => `${m.label} ${m.txId ?? ""}`}
+      searchText={(m) => `${m.label} ${m.ref ?? ""} ${m.txId ?? ""}`}
       searchPlaceholder="Search movements…"
       filters={filters}
       exportName="treasury-movements"

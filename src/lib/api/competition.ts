@@ -85,6 +85,9 @@ const apiTournamentItem = z.object({
   prize_pool_minor: z.coerce.number().default(0),
   region: apiRegionRef.nullish(),
   entries: z.coerce.number().default(0),
+  // How it pays (since 2026-12-05): cash, HBAR or both, the HBAR pool a decimal string. The list may leave them out.
+  prize_paid_in: z.enum(["cash", "hbar", "cash_hbar"]).nullish(),
+  hbar_pool: z.string().nullish(),
 });
 
 const apiTournamentDetail = apiTournamentItem.extend({
@@ -92,7 +95,8 @@ const apiTournamentDetail = apiTournamentItem.extend({
   region_id: z.string().nullish(),
   registration_closes_at: z.string().nullish(),
   in_game_rewards: z.boolean().default(false),
-  prize_splits: z.array(z.object({ position: z.number(), share_percent: z.coerce.number() })).default([]),
+  // `payout_hbar`: the place's HBAR share, worked out by the API to the tinybar; null with no HBAR pool.
+  prize_splits: z.array(z.object({ position: z.number(), share_percent: z.coerce.number(), payout_hbar: z.string().nullish() })).default([]),
   registered: z.coerce.number().nullish(),
   // A stage's dates since 2026-11-02; the spec types them loosely, so only a string is taken.
   journey: z.array(z.object({ key: z.string(), state: z.string(), started_at: z.unknown().optional(), ended_at: z.unknown().optional() })).default([]),
@@ -157,6 +161,16 @@ function regionOf(t: { region?: { slug: string } | null; region_id?: string | nu
   return t.region_id ?? t.region.slug;
 }
 
+const PRIZE_TYPE = { cash: "cash", hbar: "hbar", cash_hbar: "both" } as const;
+const API_PRIZE_TYPE = { cash: "cash", hbar: "hbar", both: "cash_hbar" } as const;
+
+/** An HBAR amount as the API takes it: a decimal string, at most 8 places, no exponent, no trailing zeros. */
+function hbarText(n: number): string {
+  const [whole, fraction = ""] = n.toFixed(8).split(".");
+  const kept = fraction.replace(/0+$/, "");
+  return kept ? `${whole}.${kept}` : whole;
+}
+
 /** A list row: what the table and the stat cards need. The rest is the detail's. */
 function fromListItem(t: z.output<typeof apiTournamentItem>): Tournament {
   return {
@@ -177,6 +191,9 @@ function fromListItem(t: z.output<typeof apiTournamentItem>): Tournament {
     bracket: [],
     participants: [],
     featured: t.featured,
+    ...(t.prize_paid_in && {
+      hederaPrize: { type: PRIZE_TYPE[t.prize_paid_in], hbarPool: Number(t.hbar_pool ?? 0) || 0, hbar: [] },
+    }),
   };
 }
 
@@ -219,6 +236,13 @@ function fromDetail(
     region: regionOf(t),
     ...(t.registration_closes_at && { registrationClosesAt: t.registration_closes_at }),
     prizeSplit: [...t.prize_splits].sort((a, b) => a.position - b.position).map((s) => s.share_percent),
+    ...(t.prize_paid_in && {
+      hederaPrize: {
+        type: PRIZE_TYPE[t.prize_paid_in],
+        hbarPool: Number(t.hbar_pool ?? 0) || 0,
+        hbar: t.prize_paid_in === "cash" ? [] : [...t.prize_splits].sort((a, b) => a.position - b.position).map((s) => Number(s.payout_hbar ?? 0) || 0),
+      },
+    }),
     slots: { taken: t.registered ?? t.entries, total: t.player_slots ?? null },
     inGameRewards: t.in_game_rewards,
     // A tournament the API sends no journey for still has the admin's seven stages to show.
@@ -273,6 +297,9 @@ async function toApiBody(t: Tournament) {
     prize_pool: t.prizePool,
     prize_splits: t.prizeSplit.map((share, i) => ({ position: i + 1, share_percent: share })),
     in_game_rewards: t.inGameRewards,
+    // Only when the form had the prize fields. The HBAR pool goes with HBAR and both; the API refuses it with cash.
+    ...(t.hederaPrize && { prize_paid_in: API_PRIZE_TYPE[t.hederaPrize.type] }),
+    ...(t.hederaPrize && t.hederaPrize.type !== "cash" && { hbar_pool: hbarText(t.hederaPrize.hbarPool) }),
   };
 }
 

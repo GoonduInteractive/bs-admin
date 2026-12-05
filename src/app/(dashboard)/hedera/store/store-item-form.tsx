@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
@@ -20,7 +21,7 @@ import { assetIdFor, estimateHbar, formatPrice } from "@/lib/hedera/catalogue";
 import { toLagosInput } from "@/lib/lagos-time";
 import { ASSET_COLLECTION, ASSET_FAMILY, ASSET_RARITY } from "@/lib/labels";
 import { storeItemSchema, type StoreItemInput } from "@/lib/schemas";
-import { ASSET_FAMILIES, ASSET_RARITIES, PRICE_CURRENCIES, type HbarRate, type StoreItem } from "@/types/hedera";
+import { ASSET_FAMILIES, ASSET_RARITIES, PRICE_CURRENCIES, type HbarRate, type HederaCollection, type StoreItem } from "@/types/hedera";
 import { saveStoreItemAction } from "../actions";
 
 const ACCESS = [
@@ -50,7 +51,7 @@ function toInput(i?: StoreItem): StoreItemInput {
   };
 }
 
-export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate }) {
+export function StoreItemForm({ item, rate, collections }: { item?: StoreItem; rate: HbarRate | null; collections: HederaCollection[] }) {
   const router = useRouter();
   const [saving, start] = useTransition();
   const form = useForm<StoreItemInput>({ resolver: zodResolver(storeItemSchema), defaultValues: toInput(item) });
@@ -63,9 +64,19 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
   const amount = Number(priceAmount) || 0;
   const assetId = item?.id ?? (name.trim() ? assetIdFor(family, name) : `bs-${family}-…`);
   const sold = item?.sold ?? 0;
+  const estimate = amount > 0 && rate ? estimateHbar({ amount, currency: priceCurrency }, rate) : null;
+  const collection = collections.find((c) => c.family === family);
+  // The API fixes these: free or for sale at creation, the edition size once it has been on the store.
+  const accessLocked = !!item;
+  const supplyLocked = !!item?.publishedAt;
 
   const onSubmit = form.handleSubmit((values) =>
     start(async () => {
+      // The API refuses a new exclusive for a family with no collection; say why here, before the round trip.
+      if (!item && !collections.some((c) => c.family === values.family)) {
+        toast.error(`Create the ${ASSET_COLLECTION[values.family]} collection first, under Collections on the Game store page.`);
+        return;
+      }
       const res = await saveStoreItemAction(item?.id ?? null, values);
       if (res?.error) toast.error(res.error);
     }),
@@ -144,7 +155,7 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
               control={form.control}
               name="access"
               render={({ field }) => (
-                <RadioGroup value={field.value} onValueChange={field.onChange} className="grid gap-2 sm:grid-cols-2">
+                <RadioGroup value={field.value} onValueChange={field.onChange} disabled={accessLocked} className="grid gap-2 sm:grid-cols-2">
                   {ACCESS.map((a) => (
                     <FieldLabel key={a.value} htmlFor={`access-${a.value}`} className="rounded-lg border has-data-checked:border-primary has-data-checked:bg-paper">
                       <Field orientation="horizontal" className="p-3">
@@ -159,6 +170,7 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
                 </RadioGroup>
               )}
             />
+            {accessLocked && <FieldDescription className="-mt-2">Fixed when the item was added. For the other kind, add a new item.</FieldDescription>}
             {!free && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field data-invalid={!!errors.priceAmount}>
@@ -174,9 +186,9 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
                     {...form.register("priceAmount")}
                   />
                   <FieldDescription>
-                    {amount > 0
-                      ? `${formatPrice({ amount, currency: priceCurrency })} is about ${formatHbar(estimateHbar({ amount, currency: priceCurrency }, rate))} at today's rate. The checkout quotes the exact HBAR, held for 10 minutes.`
-                      : "The checkout quotes it in HBAR, held for 10 minutes."}
+                    {estimate !== null
+                      ? `${formatPrice({ amount, currency: priceCurrency })} is about ${formatHbar(estimate)} at today's rate. The checkout quotes the exact HBAR, held for 30 minutes.`
+                      : "The checkout quotes it in HBAR, held for 30 minutes."}
                   </FieldDescription>
                   <FieldError errors={[errors.priceAmount]} />
                 </Field>
@@ -210,7 +222,7 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
                   <Controller
                     control={form.control}
                     name="limited"
-                    render={({ field }) => <Switch id="limited" size="sm" checked={field.value} onCheckedChange={field.onChange} />}
+                    render={({ field }) => <Switch id="limited" size="sm" checked={field.value} onCheckedChange={field.onChange} disabled={supplyLocked} />}
                   />
                   <FieldLabel htmlFor="limited" className="text-xs font-normal text-muted-foreground">
                     Limited edition
@@ -224,7 +236,8 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
                   inputMode="numeric"
                   min={Math.max(1, sold)}
                   step={1}
-                  className="h-10 tabular"
+                  readOnly={supplyLocked}
+                  className="h-10 tabular read-only:bg-muted read-only:text-muted-foreground"
                   aria-invalid={!!errors.editionSize}
                   {...form.register("editionSize")}
                 />
@@ -232,11 +245,11 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
                 <p className="flex h-10 items-center rounded-lg border border-dashed px-3 text-sm text-muted-foreground">Unlimited: it never sells out.</p>
               )}
               <FieldDescription>
-                {limited
-                  ? sold
-                    ? `${formatCount(sold)} have gone to players, so the edition can't go below that. Players were told the size: change it only if you must.`
-                    : "How many will ever exist. Once it's on sale, keep it: players buy on that number."
-                  : "Turn Limited edition on to set a fixed number."}
+                {supplyLocked
+                  ? `Fixed: it has been on the store, and players bought on that number.${sold ? ` ${formatCount(sold)} have gone to players.` : ""}`
+                  : limited
+                    ? "How many will ever exist. It's fixed once the item has been on the store: players buy on that number."
+                    : "Turn Limited edition on to set a fixed number."}
               </FieldDescription>
               {limited && <FieldError errors={[errors.editionSize]} />}
             </Field>
@@ -286,13 +299,23 @@ export function StoreItemForm({ item, rate }: { item?: StoreItem; rate: HbarRate
             <div>
               <dt className="text-xs text-muted-foreground">Collection</dt>
               <dd className="mt-0.5">
-                {ASSET_COLLECTION[family]}
-                {item && <span className="ml-1.5 font-mono text-muted-foreground">{item.tokenId}</span>}
+                {collection?.name ?? ASSET_COLLECTION[family]}
+                {collection ? (
+                  <span className="ml-1.5 font-mono text-muted-foreground">{collection.tokenId}</span>
+                ) : (
+                  <span className="mt-0.5 block text-xs text-amber-ink">
+                    Not created yet. Create it under Collections on the{" "}
+                    <Link href="/hedera/store#collections" className="underline underline-offset-2">
+                      Game store page
+                    </Link>
+                    : the store won&apos;t take this item until it exists.
+                  </span>
+                )}
               </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Recognised by</dt>
-              <dd className="mt-0.5">{(item?.games ?? ["Beyond Service: Trial of the Gods"]).join(", ")}</dd>
+              <dd className="mt-0.5">{item?.games.length ? item.games.join(", ") : (collection?.recognisedBy ?? "No game yet")}</dd>
             </div>
           </dl>
           <p className="mt-4 text-xs leading-relaxed text-muted-foreground">

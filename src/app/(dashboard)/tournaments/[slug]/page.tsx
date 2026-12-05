@@ -10,7 +10,7 @@ import { NotFoundError } from "@/lib/api/client";
 import { getRegions, getTournament } from "@/lib/api/competition";
 import { getTournamentHederaFields } from "@/lib/api/hedera";
 import { formatDateTime, formatHbar, formatNaira } from "@/lib/format";
-import { HEDERA_ON } from "@/lib/hedera/mode";
+import { HEDERA_TOURNAMENT_PRIZES } from "@/lib/hedera/mode";
 import { PRIZE_TYPE, STAGE, TOURNAMENT_STATUS } from "@/lib/labels";
 import { regionName, regionNames } from "@/lib/regions";
 import { ordinal, prizeAmounts, slotsFill, splitSummary, stagePosition } from "@/lib/tournaments";
@@ -196,7 +196,7 @@ export default async function TournamentPage({ params, searchParams }: PageProps
     if (e instanceof NotFoundError) notFound();
     throw e;
   });
-  const [regions, hedera] = await Promise.all([getRegions(), HEDERA_ON ? getTournamentHederaFields(t.id) : null]);
+  const [regions, hedera] = await Promise.all([getRegions(), HEDERA_TOURNAMENT_PRIZES ? getTournamentHederaFields(t.hederaPrize) : null]);
   const names = regionNames(regions);
   const region = regionName(t.region, names);
   const hbarTotal = hedera ? hedera.prize.hbar.reduce((s, a) => s + a, 0) : 0;

@@ -19,9 +19,12 @@ import { actOnJobAction } from "../actions";
 function consequence(job: HederaJob, action: JobAction): { title: string; body: string } {
   const who = `@${job.player.handle}`;
   if (action === "refund") {
+    // Live, the job doesn't name the wallet or say what arrived: the treasury refunds what it received.
+    const known = job.paidHbar !== undefined || (job.kind === "mint" && job.hbar !== null);
+    const amount = known ? ` ${formatHbar(refundAmount(job))}` : "";
     return {
-      title: `Refund ${formatHbar(refundAmount(job))} to ${who}?`,
-      body: `It goes from the treasury back to ${job.wallet}, the wallet it came from, and closes ${job.reference}. HBAR sent on Hedera can't be pulled back.`,
+      title: `Refund${amount} to ${who}?`,
+      body: `It goes from the treasury back to ${job.wallet ? `${job.wallet}, ` : ""}the wallet it came from, and closes ${job.reference}. HBAR sent on Hedera can't be pulled back.`,
     };
   }
   if (action === "recheck") {
@@ -30,10 +33,17 @@ function consequence(job: HederaJob, action: JobAction): { title: string; body: 
       body: "If the payment is there with the order's memo and amount, the order is confirmed and the exclusive goes into the mint queue.",
     };
   }
+  if (action === "accept") {
+    const arrived = job.paidHbar !== undefined ? `${formatHbar(job.paidHbar)} arrived` : "The payment arrived";
+    return {
+      title: `Accept ${job.reference} as paid?`,
+      body: `${arrived}; the order goes through as if it were paid in full, and the exclusive goes into the mint queue. Nothing is refunded.`,
+    };
+  }
   if (job.kind === "payout") {
     return {
       title: `Retry the ${formatHbar(job.hbar ?? 0)} payout to ${who}?`,
-      body: `It goes to ${job.wallet}, their verified wallet, with the same idempotency key, so it can't be paid twice.`,
+      body: `It goes to ${job.wallet ? `${job.wallet}, ` : ""}their verified wallet, with the same idempotency key, so it can't be paid twice.`,
     };
   }
   return {
@@ -50,7 +60,8 @@ function ActionButtons({ job, size = "sm" }: { job: HederaJob; size?: "sm" | "de
     return (
       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
-        {JOB_ACTION[job.working!.action].working}…
+        {/* Live, the API says it's waiting, not on what. */}
+        {job.working ? JOB_ACTION[job.working.action].working : "Waiting on the network"}…
       </span>
     );
   }
@@ -121,24 +132,28 @@ function JobDetail({ job, network }: { job: HederaJob; network: HederaNetwork })
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
-        <p className="rounded-lg bg-paper px-3 py-2 font-mono text-xs leading-relaxed">{job.lastError}</p>
+        {job.lastError && <p className="rounded-lg bg-paper px-3 py-2 font-mono text-xs leading-relaxed">{job.lastError}</p>}
         <dl className="grid grid-cols-2 gap-3">
           <Fact label="Player">
-            {job.player.name} (@{job.player.handle})
+            {job.player.name === job.player.handle ? `@${job.player.handle}` : `${job.player.name} (@${job.player.handle})`}
           </Fact>
-          <Fact label="Wallet">
-            <a href={hashscanUrl(network, "account", job.wallet)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono hover:underline">
-              {job.wallet}
-              <ExternalLink className="size-3" />
-            </a>
-          </Fact>
+          {job.wallet && (
+            <Fact label="Wallet">
+              <a href={hashscanUrl(network, "account", job.wallet)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono hover:underline">
+                {job.wallet}
+                <ExternalLink className="size-3" />
+              </a>
+            </Fact>
+          )}
           {job.hbar !== null && <Fact label={job.kind === "payout" ? "Prize" : "Quoted"}>{formatHbar(job.hbar)}</Fact>}
           {job.paidHbar !== undefined && <Fact label="Arrived">{formatHbar(job.paidHbar)}</Fact>}
           <Fact label="Attempts">{job.attempts}</Fact>
-          <Fact label="First failed">{formatDateTime(job.createdAt)}</Fact>
-          <Fact label="Idempotency key">
-            <span className="font-mono text-xs">{job.idempotencyKey}</span>
-          </Fact>
+          <Fact label={job.createdAt === job.updatedAt ? "Updated" : "First failed"}>{formatDateTime(job.createdAt)}</Fact>
+          {job.idempotencyKey && (
+            <Fact label="Idempotency key">
+              <span className="font-mono text-xs">{job.idempotencyKey}</span>
+            </Fact>
+          )}
           {job.via && <Fact label="For">{job.via === "purchase" ? "A purchase: refund if it can't mint" : "A free claim"}</Fact>}
         </dl>
         {job.txId && (
@@ -207,10 +222,10 @@ export function JobsTable({ rows, network }: { rows: HederaJob[]; network: Heder
       cell: (j) => (
         <span>
           <span className="block">@{j.player.handle}</span>
-          <span className="block font-mono text-xs text-muted-foreground">{j.wallet}</span>
+          {j.wallet && <span className="block font-mono text-xs text-muted-foreground">{j.wallet}</span>}
         </span>
       ),
-      csv: (j) => `@${j.player.handle} ${j.wallet}`,
+      csv: (j) => `@${j.player.handle} ${j.wallet}`.trim(),
     },
     {
       id: "hbar",

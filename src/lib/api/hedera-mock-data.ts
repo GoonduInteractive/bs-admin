@@ -1,11 +1,11 @@
 import "server-only";
 import type {
+  HederaCollection,
   HederaJob,
   HederaNetwork,
   LinkedWallet,
   PrizePayout,
   StoreItem,
-  TournamentHederaPrize,
   TreasuryMovement,
 } from "@/types/hedera";
 
@@ -41,10 +41,19 @@ export type MockState = {
   items: StoreItem[];
   payouts: PrizePayout[];
   jobs: HederaJob[];
-  treasury: { network: HederaNetwork; accountId: string; alertBelow: number; identityThreshold: number; hbarDiscountPct: number; updatedAt: string };
+  treasury: {
+    network: HederaNetwork;
+    accountId: string;
+    alertBelow: number;
+    identityThreshold: number;
+    hbarDiscountPct: number;
+    hbarPriceNgn: number;
+    hbarRateAutoSync: boolean;
+    hbarRateUpdatedAt: string | null;
+    updatedAt: string;
+  };
+  collections: HederaCollection[];
   movements: TreasuryMovement[];
-  /** Keyed by the tournament's id. */
-  prizes: Record<string, TournamentHederaPrize>;
   /** For unique ids and transaction nanoseconds. */
   seq: number;
 };
@@ -669,9 +678,27 @@ export function seed(now: number): MockState {
     items,
     payouts,
     jobs,
-    treasury: { network: MOCK_NETWORK, accountId: MOCK_TREASURY, alertBelow: 10_000, identityThreshold: 1_000, hbarDiscountPct: 2.5, updatedAt: ago(10) },
+    treasury: {
+      network: MOCK_NETWORK,
+      accountId: MOCK_TREASURY,
+      alertBelow: 10_000,
+      identityThreshold: 1_000,
+      hbarDiscountPct: 2.5,
+      hbarPriceNgn: MOCK_RATE.NGN,
+      hbarRateAutoSync: false,
+      hbarRateUpdatedAt: ago(10),
+      updatedAt: ago(10),
+    },
+    collections: (["skin", "weapon", "character"] as const).map((family) => ({
+      family,
+      name: { skin: "Skins", weapon: "Weapons", character: "Characters" }[family],
+      tokenId: MOCK_COLLECTIONS[family],
+      recognisedBy: GAME,
+      metadataUri: null,
+      items: null,
+      createdAt: ago(60),
+    })),
     movements,
-    prizes: {},
     seq: n,
   };
 }

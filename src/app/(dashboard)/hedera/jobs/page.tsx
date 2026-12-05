@@ -2,7 +2,7 @@ import { requireHedera } from "@/lib/hedera/mode";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
-import { getJobs, getTreasury } from "@/lib/api/hedera";
+import { getJobs, getTreasuryAccount, hederaReady } from "@/lib/api/hedera";
 import { formatCount } from "@/lib/format";
 import { resolvedWithin } from "@/lib/hedera/payouts";
 import { RefreshWhile } from "../refresh-while";
@@ -19,7 +19,9 @@ export const metadata: Metadata = { title: "Hedera jobs" };
  */
 export default async function HederaJobsPage() {
   requireHedera();
-  const [jobs, { treasury }] = await Promise.all([getJobs(), getTreasury()]);
+  // The layout shows why when the backend's Hedera service is off; nothing here to read.
+  if (!(await hederaReady())) return null;
+  const [jobs, treasury] = await Promise.all([getJobs(), getTreasuryAccount()]);
   const order = { working: 0, open: 1, resolved: 2 } as const;
   const rows = [...jobs].sort((a, b) => order[a.status] - order[b.status] || b.updatedAt.localeCompare(a.updatedAt));
   const open = jobs.filter((j) => j.status === "open");

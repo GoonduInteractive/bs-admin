@@ -5,7 +5,7 @@ import { PageHeader, SectionHeader } from "@/components/shared/page-header";
 import { Panel } from "@/components/shared/panel";
 import { StatCard } from "@/components/shared/stat-card";
 import { StatusBadge } from "@/components/shared/status-badge";
-import { getTreasury } from "@/lib/api/hedera";
+import { getTreasury, hederaReady } from "@/lib/api/hedera";
 import { formatHbar } from "@/lib/format";
 import { hashscanUrl } from "@/lib/hedera/links";
 import { MovementsTable } from "./movements-table";
@@ -24,6 +24,8 @@ const monthName = (key: string) =>
  */
 export default async function TreasuryPage() {
   requireHedera();
+  // The layout shows why when the backend's Hedera service is off; nothing here to read.
+  if (!(await hederaReady())) return null;
   const { treasury, movements, months, thisMonth } = await getTreasury();
   const low = treasury.balance < treasury.alertBelow;
   const out = treasury.committed.sending + treasury.committed.awaitingApproval;
@@ -64,7 +66,7 @@ export default async function TreasuryPage() {
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
-          <Panel title="By month" description="HBAR out and in, Lagos time. Top-ups count as neither." bodyClassName="p-0 pb-2">
+          <Panel title="By month" description="HBAR out and in. Top-ups count as neither." bodyClassName="p-0 pb-2">
             <div className="overflow-x-auto px-5">
               <table className="w-full text-sm">
                 <thead className="text-muted-foreground">
@@ -116,7 +118,16 @@ export default async function TreasuryPage() {
               </div>
             </dl>
           </Panel>
-          <TreasuryForm settings={{ alertBelow: treasury.alertBelow, identityThreshold: treasury.identityThreshold, hbarDiscountPct: treasury.hbarDiscountPct }} />
+          <TreasuryForm
+            settings={{
+              alertBelow: treasury.alertBelow,
+              identityThreshold: treasury.identityThreshold,
+              hbarDiscountPct: treasury.hbarDiscountPct,
+              hbarPriceNgn: treasury.hbarPriceNgn,
+              hbarRateAutoSync: treasury.hbarRateAutoSync,
+            }}
+            rateUpdatedAt={treasury.hbarRateUpdatedAt}
+          />
         </div>
       </div>
 

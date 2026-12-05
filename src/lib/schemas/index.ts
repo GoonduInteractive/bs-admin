@@ -376,7 +376,7 @@ export const tournamentSchema = z
   });
 export type TournamentInput = z.infer<typeof tournamentSchema>;
 
-/* ---- Hedera (behind HEDERA_MOCK) ---------------------------------------- */
+/* ---- Hedera (behind HEDERA_MODE) ---------------------------------------- */
 
 /** HBAR an admin types: above zero, two decimals at most. */
 const hbarAmount = (what: string) =>
@@ -443,13 +443,48 @@ export const manualPayoutSchema = z.object({
 });
 export type ManualPayoutInput = z.input<typeof manualPayoutSchema>;
 
-export const treasurySettingsSchema = z.object({
-  alertBelow: hbarAmount("The alert line"),
-  identityThreshold: hbarAmount("The threshold"),
-  hbarDiscountPct: z.coerce
-    .number<number>()
-    .min(0, "The discount can't be negative")
-    .max(20, "Over 20% off? Check the rate")
-    .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Two decimal places at most"),
-});
+export const treasurySettingsSchema = z
+  .object({
+    alertBelow: hbarAmount("The alert line"),
+    identityThreshold: hbarAmount("The threshold"),
+    hbarDiscountPct: z.coerce
+      .number<number>()
+      .min(0, "The discount can't be negative")
+      .max(20, "Over 20% off? Check the rate")
+      .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Two decimal places at most"),
+    /** Naira per HBAR. Ignored by the API while the market sync is on, so only needed with it off. Null: none set yet. */
+    hbarPriceNgn: z.coerce
+      .number<number>()
+      .min(0, "The rate can't be negative")
+      .max(1_000_000, "That rate is too high to be right")
+      .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Two decimal places at most")
+      .nullable(),
+    hbarRateAutoSync: z.boolean(),
+  })
+  .refine((v) => v.hbarRateAutoSync || (v.hbarPriceNgn ?? 0) > 0, {
+    path: ["hbarPriceNgn"],
+    message: "Set the rate, or turn on Follow the market",
+  });
 export type TreasurySettingsInput = z.infer<typeof treasurySettingsSchema>;
+
+/**
+ * An HTS collection: the family, its token (made by the API when it's
+ * created, so empty then; typed in only to register one made elsewhere),
+ * then what players read about it. Empty fields are left to the API (the
+ * name defaults to the family's).
+ */
+export const collectionSchema = z.object({
+  family: z.enum(ASSET_FAMILIES),
+  tokenId: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^0\.0\.\d+$/.test(v), "The token's ID on Hedera, like 0.0.5162283"),
+  name: z.string().trim().max(60, "60 characters at most"),
+  recognisedBy: z.string().trim().max(120, "120 characters at most"),
+  metadataUri: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((v) => v === "" || /^(https:|ipfs:)\/\/\S+$/.test(v), "A link starting https:// or ipfs://"),
+});
+export type CollectionInput = z.infer<typeof collectionSchema>;

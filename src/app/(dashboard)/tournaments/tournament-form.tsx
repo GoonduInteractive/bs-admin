@@ -56,8 +56,8 @@ export type TournamentHederaFields = {
   prize: TournamentHederaPrize;
   /** Places over this need the winner's identity check. */
   identityThreshold: number;
-  /** The treasury's balance less what's already on its way. */
-  treasuryFree: number;
+  /** The treasury's balance less what's already on its way; null when it couldn't be read. */
+  treasuryFree: number | null;
 };
 
 function toInput(t?: Tournament, hedera?: TournamentHederaFields | null): TournamentInput {
@@ -291,7 +291,7 @@ export function TournamentForm({
                     </RadioGroup>
                   )}
                 />
-                <FieldDescription>The tournament page shows it, and asks HBAR players to link a wallet. Saved in this admin only, on mock data.</FieldDescription>
+                <FieldDescription>The tournament page shows it, and asks HBAR players to link a wallet. The HBAR pool is set in HBAR, never converted from naira.</FieldDescription>
               </Field>
             )}
             <div className={cn("grid gap-4 sm:grid-cols-2", paysHbar && "lg:grid-cols-3")}>
@@ -320,7 +320,7 @@ export function TournamentForm({
                     aria-invalid={!!errors.hbarPool}
                     {...form.register("hbarPool")}
                   />
-                  {hbarTotal > hedera.treasuryFree && (
+                  {hedera.treasuryFree !== null && hbarTotal > hedera.treasuryFree && (
                     <FieldDescription className="text-flare">The treasury has {formatHbar(hedera.treasuryFree)} free.</FieldDescription>
                   )}
                   <FieldError errors={[errors.hbarPool]} />
