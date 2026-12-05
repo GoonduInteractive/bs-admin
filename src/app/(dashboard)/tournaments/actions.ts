@@ -14,6 +14,7 @@ import {
   setTournamentStatus,
 } from "@/lib/api/competition";
 import { failureMessage } from "@/lib/api/client";
+import { HEDERA_TOURNAMENT_PRIZES } from "@/lib/hedera/mode";
 import { fromLagosInput } from "@/lib/lagos-time";
 import { tournamentSchema, type TournamentInput } from "@/lib/schemas";
 import { GLOBAL_REGION } from "@/lib/regions";
@@ -36,6 +37,8 @@ export async function saveTournamentAction(slug: string | null, input: Tournamen
   const parsed = tournamentSchema.safeParse(input);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form" };
   const v = parsed.data;
+  // Off, the form has no prize-type fields and every tournament pays cash, as before.
+  const prizeType = HEDERA_TOURNAMENT_PRIZES ? v.prizeType : "cash";
 
   const existing = slug ? await getTournament(slug) : null;
   const all = await getTournaments();
@@ -65,7 +68,8 @@ export async function saveTournamentAction(slug: string | null, input: Tournamen
     startsAt: at(v.startsAt),
     endsAt: at(v.endsAt),
     registrationClosesAt: at(v.registrationClosesAt),
-    prizePool: v.prizePool,
+    // HBAR only: no cash prize. The split divides the HBAR pool instead.
+    prizePool: prizeType === "hbar" ? 0 : v.prizePool,
     prizeSplit: v.prizeSplit.map((p) => p.share),
     slots: { taken: existing?.slots.taken ?? 0, total: v.unlimitedSlots ? null : v.slots },
     inGameRewards: v.inGameRewards,
@@ -75,6 +79,11 @@ export async function saveTournamentAction(slug: string | null, input: Tournamen
     bracket: existing?.bracket ?? [],
     participants: existing?.participants ?? [],
     featured: v.featured,
+    // How it pays, sent with the tournament (`prize_paid_in`, `hbar_pool`); the API divides the HBAR
+    // pool by the split itself. Without the prize fields nothing is sent, and the API keeps what it had.
+    ...(HEDERA_TOURNAMENT_PRIZES && {
+      hederaPrize: { type: prizeType, hbarPool: prizeType === "cash" ? 0 : v.hbarPool, hbar: [] },
+    }),
   };
 
   let saved: Tournament;
