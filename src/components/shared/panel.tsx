@@ -9,6 +9,7 @@ export function Panel({
   children,
   className,
   bodyClassName,
+  id,
 }: {
   title?: ReactNode;
   description?: ReactNode;
@@ -16,9 +17,11 @@ export function Panel({
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
+  /** For a link to this card (`#id`). */
+  id?: string;
 }) {
   return (
-    <section className={cn("flex min-w-0 flex-col rounded-xl bg-card ring-1 ring-foreground/8", className)}>
+    <section id={id} className={cn("flex min-w-0 scroll-mt-20 flex-col rounded-xl bg-card ring-1 ring-foreground/8", className)}>
       {(title || action) && (
         <header className="flex items-start justify-between gap-4 px-5 pt-5">
           <div>
