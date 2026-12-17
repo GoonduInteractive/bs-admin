@@ -11,15 +11,20 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { formatCount, formatDate, formatHbar } from "@/lib/format";
 import { formatPrice, itemHbar, supplyLabel } from "@/lib/hedera/catalogue";
 import { hashscanUrl } from "@/lib/hedera/links";
-import { ASSET_COLLECTION, ASSET_FAMILY, ASSET_RARITY, STORE_ITEM_STATE } from "@/lib/labels";
-import { ASSET_RARITIES, type HbarRate, type HederaNetwork, type StoreItem, type StoreItemState } from "@/types/hedera";
+import { ASSET_ACCESS, ASSET_RARITY, itemStateLabel, STORE_ITEM_STATE } from "@/lib/labels";
+import { ASSET_RARITIES, type HbarRate, type HederaNetwork, type HederaSeason, type StoreItem, type StoreItemState } from "@/types/hedera";
 import { setStoreItemPublishedAction } from "../actions";
+import { NO_SEASON } from "./bundles-table";
 import { ItemArt } from "./item-art";
 
 export type StoreRow = StoreItem & { state: StoreItemState };
 
-/** "Always", "Until Dec 5, 2026", "Dec 1, 2026 – Dec 9, 2026". */
+/** What the Status filter goes by: a published trophy is claimable, never "On the store". */
+const stateKey = (r: StoreRow) => (r.access === "earned" && r.state === "live" ? "claimable" : r.state);
+
+/** "Always", "Until Dec 5, 2026", "Dec 1, 2026 – Dec 9, 2026"; "—" for a trophy, which is never on sale. */
 function windowLabel(i: StoreItem): string {
+  if (i.access === "earned") return "—";
   if (i.saleStartsAt && i.saleEndsAt) return `${formatDate(i.saleStartsAt)} – ${formatDate(i.saleEndsAt)}`;
   if (i.saleStartsAt) return `From ${formatDate(i.saleStartsAt)}`;
   if (i.saleEndsAt) return `Until ${formatDate(i.saleEndsAt)}`;
@@ -52,7 +57,7 @@ function RowMenu({ row, network }: { row: StoreRow; network: HederaNetwork }) {
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem render={<a href={hashscanUrl(network, "token", row.tokenId)} target="_blank" rel="noreferrer" />}>
-                {ASSET_COLLECTION[row.family]} collection on HashScan
+                {row.familyName} collection on HashScan
               </DropdownMenuItem>
             </>
           )}
@@ -62,11 +67,24 @@ function RowMenu({ row, network }: { row: StoreRow; network: HederaNetwork }) {
   );
 }
 
-export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; rate: HbarRate | null; network: HederaNetwork; saved?: string }) {
-  // Back from the form: say it saved, once.
+export function StoreTable({
+  rows,
+  rate,
+  network,
+  seasons,
+  saved,
+}: {
+  rows: StoreRow[];
+  rate: HbarRate | null;
+  network: HederaNetwork;
+  /** Null: the API has no seasons yet, so no season filter. */
+  seasons: HederaSeason[] | null;
+  saved?: string;
+}) {
+  // Back from the form: say it saved, once (the id keeps a second run of the effect from adding a second toast).
   useEffect(() => {
     const item = saved && rows.find((r) => r.id === saved);
-    if (item) toast.success(`${item.name} saved`);
+    if (item) toast.success(`${item.name} saved`, { id: `saved:${item.id}` });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved]);
 
@@ -80,6 +98,7 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
           <span className="min-w-0">
             <span className="block font-medium">{r.name}</span>
             <span className="block font-mono text-xs text-muted-foreground">{r.id}</span>
+            {r.season && <span className="block text-xs text-muted-foreground">{r.season.name}</span>}
           </span>
         </span>
       ),
@@ -92,14 +111,15 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
       header: "Kind",
       cell: (r) => (
         <span className="flex flex-col items-start gap-1">
-          <span>{ASSET_FAMILY[r.family]}</span>
+          <span>{r.familyName}</span>
           <StatusBadge {...ASSET_RARITY[r.rarity]} />
         </span>
       ),
       sortValue: (r) => `${r.family} ${ASSET_RARITIES.indexOf(r.rarity)}`,
     },
-    { id: "family", header: "Family", cell: () => null, csv: (r) => ASSET_FAMILY[r.family], exportOnly: true },
+    { id: "family", header: "Family", cell: () => null, csv: (r) => r.familyName, exportOnly: true },
     { id: "rarity", header: "Rarity", cell: () => null, csv: (r) => ASSET_RARITY[r.rarity].label, exportOnly: true },
+    { id: "season", header: "Season", cell: () => null, csv: (r) => r.season?.name ?? "", exportOnly: true },
     {
       id: "price",
       header: "Price",
@@ -110,10 +130,10 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
             {itemHbar(r, rate) !== null && <span className="block text-xs text-muted-foreground tabular">≈ {formatHbar(itemHbar(r, rate) ?? 0)}</span>}
           </span>
         ) : (
-          <span className="text-muted-foreground">Free on wallet link</span>
+          <span className="text-muted-foreground">{ASSET_ACCESS[r.access]}</span>
         ),
       sortValue: (r) => itemHbar(r, rate) ?? r.price?.amount ?? 0,
-      csv: (r) => (r.price ? formatPrice(r.price) : "Free"),
+      csv: (r) => (r.price ? formatPrice(r.price) : r.access === "earned" ? "Earned" : "Free"),
     },
     { id: "supply", header: "Supply", cell: (r) => <span className="tabular">{supplyLabel(r)}</span>, csv: (r) => supplyLabel(r) },
     {
@@ -121,7 +141,7 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
       header: "Sale window",
       // Both ends: one per line.
       cell: (r) =>
-        r.saleStartsAt && r.saleEndsAt ? (
+        r.access !== "earned" && r.saleStartsAt && r.saleEndsAt ? (
           <span className="text-muted-foreground">
             <span className="block whitespace-nowrap">{formatDate(r.saleStartsAt)} –</span>
             <span className="block whitespace-nowrap">{formatDate(r.saleEndsAt)}</span>
@@ -136,7 +156,7 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
       header: "Sold",
       cell: (r) => (
         <span className="tabular">
-          {formatCount(r.sold)} <span className="text-muted-foreground">{r.access === "free" ? "claimed" : "sold"}</span>
+          {formatCount(r.sold)} <span className="text-muted-foreground">{r.access === "sale" ? "sold" : "claimed"}</span>
         </span>
       ),
       sortValue: (r) => r.sold,
@@ -145,9 +165,9 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
     {
       id: "state",
       header: "Status",
-      cell: (r) => <StatusBadge {...STORE_ITEM_STATE[r.state]} />,
-      sortValue: (r) => r.state,
-      csv: (r) => STORE_ITEM_STATE[r.state].label,
+      cell: (r) => <StatusBadge {...itemStateLabel(r, r.state)} />,
+      sortValue: stateKey,
+      csv: (r) => itemStateLabel(r, r.state).label,
     },
     { id: "actions", header: <span className="sr-only">Actions</span>, cell: (r) => <RowMenu row={r} network={network} />, className: "w-12" },
   ];
@@ -156,22 +176,32 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
     {
       id: "state",
       label: "Status",
-      options: Object.entries(STORE_ITEM_STATE).map(([value, s]) => ({ value, label: s.label })),
-      predicate: (r, v) => r.state === v,
+      options: [
+        ...Object.entries(STORE_ITEM_STATE).map(([value, s]) => ({ value, label: s.label })),
+        ...(rows.some((r) => r.access === "earned") ? [{ value: "claimable", label: itemStateLabel({ access: "earned" }, "live").label }] : []),
+      ],
+      predicate: (r, v) => stateKey(r) === v,
     },
     {
       id: "family",
       label: "Family",
-      options: Object.entries(ASSET_FAMILY).map(([value, label]) => ({ value, label })),
+      options: [...new Map(rows.map((r) => [r.family, r.familyName]))].map(([value, label]) => ({ value, label })),
       predicate: (r, v) => r.family === v,
     },
+    ...(seasons?.length
+      ? [
+          {
+            id: "season",
+            label: "Season",
+            options: [...seasons.map((s) => ({ value: s.id, label: s.name })), { value: NO_SEASON, label: "No season" }],
+            predicate: (r: StoreRow, v: string) => (r.season?.id ?? NO_SEASON) === v,
+          },
+        ]
+      : []),
     {
       id: "access",
       label: "Access",
-      options: [
-        { value: "sale", label: "For sale" },
-        { value: "free", label: "Free on wallet link" },
-      ],
+      options: Object.entries(ASSET_ACCESS).map(([value, label]) => ({ value, label })),
       predicate: (r, v) => r.access === v,
     },
   ];
@@ -189,13 +219,13 @@ export function StoreTable({ rows, rate, network, saved }: { rows: StoreRow[]; r
       columns={columns}
       getRowId={(r) => r.id}
       rowHref={(r) => `/hedera/store/${r.id}`}
-      searchText={(r) => `${r.name} ${r.id}`}
+      searchText={(r) => `${r.name} ${r.id} ${r.season?.name ?? ""}`}
       searchPlaceholder="Search by name or asset ID…"
       filters={filters}
       toolbar={add}
       exportName="game-store"
       exportTitle="Game store catalogue"
-      empty={{ icon: Gem, title: "No exclusives yet", description: "Add the first skin, weapon or character for the game store.", action: add }}
+      empty={{ icon: Gem, title: "No exclusives yet", description: "Add the first one for the game store: a skin, a weapon, a trophy.", action: add }}
     />
   );
 }

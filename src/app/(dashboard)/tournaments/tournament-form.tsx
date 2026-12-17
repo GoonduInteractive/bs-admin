@@ -56,8 +56,9 @@ export type TournamentHederaFields = {
   prize: TournamentHederaPrize;
   /** Places over this need the winner's identity check. */
   identityThreshold: number;
-  /** The treasury's balance less what's already on its way; null when it couldn't be read. */
-  treasuryFree: number | null;
+  /** The wallet prizes are sent from ("testnet wallet"), and what it has left for them; null when the API doesn't say or couldn't be read. */
+  prizeWallet: string;
+  prizeFunds: number | null;
 };
 
 function toInput(t?: Tournament, hedera?: TournamentHederaFields | null): TournamentInput {
@@ -76,6 +77,7 @@ function toInput(t?: Tournament, hedera?: TournamentHederaFields | null): Tourna
     // Kept for switching Unlimited off again; ignored while it is on.
     slots: t?.slots.total ?? 32,
     inGameRewards: t?.inGameRewards ?? true,
+    requiresExclusive: t?.requiresExclusive ?? false,
     featured: t?.featured ?? false,
     prizeType: hedera?.prize.type ?? "cash",
     // Kept for switching back to HBAR; ignored while the tournament pays cash only.
@@ -237,6 +239,25 @@ export function TournamentForm({
                 {!unlimitedSlots && <FieldError errors={[errors.slots]} />}
               </Field>
             </div>
+            {/* The website's registration only: the game doesn't check it (the backend, 2026-12-17). */}
+            {hedera && (
+              <Field orientation="horizontal">
+                <Controller
+                  control={form.control}
+                  name="requiresExclusive"
+                  render={({ field }) => <Switch id="requiresExclusive" checked={field.value} onCheckedChange={field.onChange} />}
+                />
+                <FieldContent>
+                  <FieldLabel htmlFor="requiresExclusive" className="font-normal">
+                    Require players to own a Hedera exclusive to enter
+                  </FieldLabel>
+                  <FieldDescription>
+                    Any one counts: bought, claimed free or earned. Entry itself stays free. Players without one can&apos;t register on the website, and are sent to the
+                    game store to get one.
+                  </FieldDescription>
+                </FieldContent>
+              </Field>
+            )}
           </FieldGroup>
         </Panel>
 
@@ -320,8 +341,10 @@ export function TournamentForm({
                     aria-invalid={!!errors.hbarPool}
                     {...form.register("hbarPool")}
                   />
-                  {hedera.treasuryFree !== null && hbarTotal > hedera.treasuryFree && (
-                    <FieldDescription className="text-flare">The treasury has {formatHbar(hedera.treasuryFree)} free.</FieldDescription>
+                  {hedera.prizeFunds !== null && hbarTotal > hedera.prizeFunds && (
+                    <FieldDescription className="text-flare">
+                      The {hedera.prizeWallet} has {formatHbar(hedera.prizeFunds)} free.
+                    </FieldDescription>
                   )}
                   <FieldError errors={[errors.hbarPool]} />
                 </Field>
@@ -353,7 +376,7 @@ export function TournamentForm({
                 {hedera && paysHbar && (
                   <>
                     {" "}
-                    HBAR goes from the treasury to each winner&apos;s linked wallet once an admin approves it on Payouts. Places over{" "}
+                    HBAR goes from the {hedera.prizeWallet} to each winner&apos;s linked wallet once an admin approves it on Payouts, or is paid by hand. Places over{" "}
                     {formatHbar(hedera.identityThreshold)} wait for the winner&apos;s identity check.
                   </>
                 )}

@@ -17,6 +17,7 @@ import type {
   TournamentStatus,
 } from "@/types";
 import { CHAMPION } from "@/lib/labels";
+import { hbarText } from "@/lib/hedera/payouts";
 import { GLOBAL_REGION } from "@/lib/regions";
 import { newStages, stagePosition } from "@/lib/tournaments";
 import { NotFoundError, apiFetch, apiFetchAll, fromMinor } from "./client";
@@ -88,6 +89,8 @@ const apiTournamentItem = z.object({
   // How it pays (since 2026-12-05): cash, HBAR or both, the HBAR pool a decimal string. The list may leave them out.
   prize_paid_in: z.enum(["cash", "hbar", "cash_hbar"]).nullish(),
   hbar_pool: z.string().nullish(),
+  // Players need a Hedera exclusive to register (since 2026-12-17). Not in production's API until it's deployed.
+  requires_hedera_exclusive: z.boolean().nullish(),
 });
 
 const apiTournamentDetail = apiTournamentItem.extend({
@@ -164,13 +167,6 @@ function regionOf(t: { region?: { slug: string } | null; region_id?: string | nu
 const PRIZE_TYPE = { cash: "cash", hbar: "hbar", cash_hbar: "both" } as const;
 const API_PRIZE_TYPE = { cash: "cash", hbar: "hbar", both: "cash_hbar" } as const;
 
-/** An HBAR amount as the API takes it: a decimal string, at most 8 places, no exponent, no trailing zeros. */
-function hbarText(n: number): string {
-  const [whole, fraction = ""] = n.toFixed(8).split(".");
-  const kept = fraction.replace(/0+$/, "");
-  return kept ? `${whole}.${kept}` : whole;
-}
-
 /** A list row: what the table and the stat cards need. The rest is the detail's. */
 function fromListItem(t: z.output<typeof apiTournamentItem>): Tournament {
   return {
@@ -191,6 +187,7 @@ function fromListItem(t: z.output<typeof apiTournamentItem>): Tournament {
     bracket: [],
     participants: [],
     featured: t.featured,
+    ...(t.requires_hedera_exclusive != null && { requiresExclusive: t.requires_hedera_exclusive }),
     ...(t.prize_paid_in && {
       hederaPrize: { type: PRIZE_TYPE[t.prize_paid_in], hbarPool: Number(t.hbar_pool ?? 0) || 0, hbar: [] },
     }),
@@ -297,6 +294,8 @@ async function toApiBody(t: Tournament) {
     prize_pool: t.prizePool,
     prize_splits: t.prizeSplit.map((share, i) => ({ position: i + 1, share_percent: share })),
     in_game_rewards: t.inGameRewards,
+    // Left out, the API reads it as off: what it was goes back with every save. An API that never sent it isn't sent one.
+    ...(t.requiresExclusive !== undefined && { requires_hedera_exclusive: t.requiresExclusive }),
     // Only when the form had the prize fields. The HBAR pool goes with HBAR and both; the API refuses it with cash.
     ...(t.hederaPrize && { prize_paid_in: API_PRIZE_TYPE[t.hederaPrize.type] }),
     ...(t.hederaPrize && t.hederaPrize.type !== "cash" && { hbar_pool: hbarText(t.hederaPrize.hbarPool) }),

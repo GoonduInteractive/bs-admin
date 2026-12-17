@@ -14,8 +14,9 @@ export const metadata: Metadata = { title: "Hedera jobs" };
  * What the Hedera service couldn't finish on its own: mints that failed after
  * their retries, payments the gateway never confirmed or that came in short
  * or late, and payouts the network refused. A retry carries the job's
- * idempotency key, so nothing is minted or paid twice; a paid order that
- * can't mint is refunded in HBAR (the doc's refund path).
+ * idempotency key, so nothing is minted or paid twice. A paid order that
+ * can't mint is refunded from an admin's own wallet, then recorded here (the
+ * backend, 2026-12-17).
  */
 export default async function HederaJobsPage() {
   requireHedera();

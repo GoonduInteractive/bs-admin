@@ -82,15 +82,15 @@ async function getNotices(): Promise<{ notices: Notice[]; pendingOrders: number;
   return { notices, pendingOrders, pendingNotes: noteStats.flagged };
 }
 
-/** The Hedera screens' notices, while they run (`lib/hedera/mode.ts`): a low treasury first. */
+/** The Hedera screens' notices, while they run (`lib/hedera/mode.ts`): a low Operator wallet first. */
 function hederaNotices(h: HederaSummary): Notice[] {
   const notices: Notice[] = [];
   if (h.balance < h.alertBelow) {
     notices.push({
       id: "hedera-treasury-low",
-      title: "The treasury is below its alert line",
-      body: `${formatHbar(h.balance)} left; the alert is at ${formatHbar(h.alertBelow)}. Top it up before approving more payouts.`,
-      href: "/hedera/treasury",
+      title: "The Operator wallet is below its alert line",
+      body: `${formatHbar(h.balance)} left; the alert is at ${formatHbar(h.alertBelow)}. Top it up before it runs out: minting and other transactions fail without it.`,
+      href: "/hedera/finance/operator",
       tone: "danger",
     });
   }
@@ -108,7 +108,7 @@ function hederaNotices(h: HederaSummary): Notice[] {
       id: "hedera-payouts",
       title: `${h.payoutsReady} HBAR ${h.payoutsReady === 1 ? "prize is" : "prizes are"} ready to approve`,
       body: "The winners' identity checks are done and their wallets are linked.",
-      href: "/hedera/payouts",
+      href: "/hedera/finance/payouts",
       tone: "info",
     });
   }
@@ -127,7 +127,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   ]);
   // The sidebar remembers open/collapsed in a cookie; read it so the first paint matches.
   const sidebarOpen = jar.get("sidebar_state")?.value !== "false";
-  // The treasury's alert leads: it stops payouts. Then the rest of the day's notices.
+  // The Operator wallet's alert leads: minting stops without it. Then the rest of the day's notices.
   const allNotices = hedera ? [...hederaNotices(hedera), ...notices] : notices;
 
   return (
@@ -138,7 +138,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
         badges={{
           "/orders": pendingOrders,
           "/notes": pendingNotes,
-          ...(hedera && { "/hedera/payouts": hedera.payoutsReady, "/hedera/jobs": hedera.jobsOpen }),
+          // Payouts are a Finance tab: its badge is the prizes ready to approve.
+          ...(hedera && { "/hedera/finance": hedera.payoutsReady, "/hedera/jobs": hedera.jobsOpen }),
         }}
       />
       <SidebarInset className="min-w-0 bg-background">

@@ -4,6 +4,7 @@ import { StatCard } from "@/components/shared/stat-card";
 import { getTournaments } from "@/lib/api/competition";
 import { getOrders, getTransactions } from "@/lib/api/orders";
 import { formatCount, formatNaira, formatNairaCompact } from "@/lib/format";
+import { lineName, orderItemsLabel, orderItemsType } from "@/lib/order-items";
 import { TransactionsTable, type RelatedLinks } from "./transactions-table";
 
 export const metadata: Metadata = { title: "Transactions" };
@@ -21,7 +22,14 @@ export default async function TransactionsPage() {
   const failed = transactions.filter((t) => t.status === "failed").length;
 
   const related: RelatedLinks = {
-    ...Object.fromEntries(orders.map((o) => [o.id, { label: `Order #${o.reference}`, href: `/orders/${o.id}` }])),
+    // A store order by what it bought, its number under (Glory, 2026-12-08).
+    ...Object.fromEntries(
+      orders.map((o) => {
+        const order = `Order #${o.reference}`;
+        const items = orderItemsLabel(o);
+        return [o.id, items ? { label: items, href: `/orders/${o.id}`, names: o.lines.map(lineName), order, items: orderItemsType(o.lines) } : { label: order, href: `/orders/${o.id}` }];
+      }),
+    ),
     ...Object.fromEntries(tournaments.map((t) => [t.id, { label: t.name, href: `/tournaments/${t.slug}` }])),
   };
 
@@ -36,7 +44,7 @@ export default async function TransactionsPage() {
           label="Pending"
           value={formatCount(pending.length)}
           tone="warning"
-          footer={`${formatNaira(pending.reduce((s, t) => s + t.amount, 0))} awaiting Paystack`}
+          footer={`${formatNaira(pending.reduce((s, t) => s + t.amount, 0))} awaiting Paystack or NOWPayments`}
         />
         <StatCard label="Failed" value={formatCount(failed)} footer="Declined or abandoned payments" />
       </div>

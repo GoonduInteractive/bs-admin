@@ -25,7 +25,7 @@ export function StatCard({
   icon: Icon,
   footer,
 }: {
-  label: string;
+  label: ReactNode;
   value: ReactNode;
   change?: number;
   changeLabel?: string;

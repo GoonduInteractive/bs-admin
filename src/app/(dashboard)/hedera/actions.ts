@@ -11,31 +11,41 @@ import {
   createCollection,
   holdPayout,
   payPayoutManually,
+  refundOrder,
   registerCollection,
   rejectPayout,
   releasePayout,
   retryPayout,
   reviewPayoutIdentity,
+  saveBundle,
+  saveSeason,
   saveStoreItem,
   saveTreasurySettings,
+  setBundlePublished,
   setStoreItemPublished,
   updateCollection,
 } from "@/lib/api/hedera";
 import { HEDERA_ON } from "@/lib/hedera/mode";
 import { fromLagosInput } from "@/lib/lagos-time";
 import {
+  bundleSchema,
   collectionSchema,
   holdPayoutSchema,
   manualPayoutSchema,
+  refundOrderSchema,
   rejectIdentitySchema,
+  seasonSchema,
   storeItemSchema,
   treasurySettingsSchema,
+  type BundleInput,
   type CollectionInput,
   type ManualPayoutInput,
+  type RefundOrderInput,
+  type SeasonInput,
   type StoreItemInput,
   type TreasurySettingsInput,
 } from "@/lib/schemas";
-import type { CollectionSave } from "@/types/hedera";
+import type { CollectionSave, HederaSeason } from "@/types/hedera";
 
 /**
  * The Hedera screens' writes. Each checks the section is on and an admin is
@@ -79,7 +89,10 @@ export async function saveStoreItemAction(assetId: string | null, input: StoreIt
   let saved: string;
   try {
     await who();
+    // In a season, the season's dates are the window: the form's own are left behind. An earned one is never on sale, so it has none.
+    const own = !v.seasonId && v.access !== "earned";
     const item = await saveStoreItem(assetId, {
+      ...(!assetId && v.assetId && { assetId: v.assetId }),
       name: v.name,
       description: v.description,
       family: v.family,
@@ -89,9 +102,10 @@ export async function saveStoreItemAction(assetId: string | null, input: StoreIt
       access: v.access,
       price: v.access === "sale" ? { amount: v.priceAmount, currency: v.priceCurrency } : null,
       editionSize: v.limited ? v.editionSize : null,
-      saleStartsAt: v.saleStartsAt ? fromLagosInput(v.saleStartsAt) : null,
-      saleEndsAt: v.saleEndsAt ? fromLagosInput(v.saleEndsAt) : null,
+      saleStartsAt: own && v.saleStartsAt ? fromLagosInput(v.saleStartsAt) : null,
+      saleEndsAt: own && v.saleEndsAt ? fromLagosInput(v.saleEndsAt) : null,
       published: v.published,
+      seasonId: v.seasonId || null,
     });
     saved = item.id;
   } catch (e) {
@@ -107,7 +121,61 @@ export async function setStoreItemPublishedAction(assetId: string, published: bo
 }
 
 /**
- * Creates a family's collection on Hedera (the default), registers a token
+ * Adds a season, or changes one (everything in it follows). Its days are
+ * Lagos days: from 00:00 on the first to 23:59 on the last. Hands the season
+ * back, so a form that made it can pick it.
+ */
+export async function saveSeasonAction(seasonId: string | null, input: SeasonInput): Promise<{ ok: true; season: HederaSeason } | { error: string }> {
+  if (seasonId !== null && !id.safeParse(seasonId).success) return { error: "Unknown season" };
+  const parsed = seasonSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the season" };
+  const v = parsed.data;
+  try {
+    await who();
+    const season = await saveSeason(seasonId, { name: v.name, gameSeasonId: v.gameSeasonId, firstDay: v.startsOn, lastDay: v.endsOn });
+    refresh();
+    return { ok: true, season };
+  } catch (e) {
+    return { error: failureMessage(e, seasonId ? "Couldn't save the season" : "Couldn't add the season") };
+  }
+}
+
+/** Adds a bundle or changes one, then back to the Bundles tab saying so. */
+export async function saveBundleAction(bundleId: string | null, input: BundleInput): Promise<{ error: string } | undefined> {
+  if (bundleId !== null && !id.safeParse(bundleId).success) return { error: "Unknown bundle" };
+  const parsed = bundleSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form" };
+  const v = parsed.data;
+  let saved: string;
+  try {
+    await who();
+    const bundle = await saveBundle(bundleId, {
+      name: v.name,
+      description: v.description,
+      image: v.image || null,
+      imageAlt: v.imageAlt,
+      seasonId: v.seasonId || null,
+      assetIds: v.assetIds,
+      price: { amount: v.priceAmount, currency: v.priceCurrency },
+      // In a season, the season's dates are its window.
+      saleEndsAt: !v.seasonId && v.saleEndsAt ? fromLagosInput(v.saleEndsAt) : null,
+      published: v.published,
+    });
+    saved = bundle.id;
+  } catch (e) {
+    return { error: failureMessage(e, "Couldn't save the bundle") };
+  }
+  refresh();
+  redirect(`/hedera/store/bundles?saved=${encodeURIComponent(saved)}`);
+}
+
+export async function setBundlePublishedAction(bundleId: string, published: boolean): Promise<Result> {
+  if (!id.safeParse(bundleId).success) return { error: "Unknown bundle" };
+  return run(published ? "Couldn't publish it" : "Couldn't unpublish it", () => setBundlePublished(bundleId, published));
+}
+
+/**
+ * Creates a family and its collection on Hedera (the default), registers a token
  * made elsewhere, or changes what players read about one. The token is fixed
  * from the first two on. Answers the token's ID, for the confirmation.
  */
@@ -186,6 +254,14 @@ const jobActionName = z.enum(["retry", "recheck", "refund", "accept"]);
 export async function actOnJobAction(jobId: string, action: z.infer<typeof jobActionName>): Promise<Result> {
   if (!id.safeParse(jobId).success || !jobActionName.safeParse(action).success) return { error: "Unknown job or action" };
   return run("Couldn't start it", (by) => actOnJob(jobId, action, by));
+}
+
+/** Puts a refund already sent by hand on its store order. */
+export async function refundOrderAction(orderId: string, input: RefundOrderInput): Promise<Result> {
+  if (!id.safeParse(orderId).success) return { error: "Unknown order" };
+  const parsed = refundOrderSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the refund" };
+  return run("Couldn't record the refund", (by) => refundOrder(orderId, parsed.data, by));
 }
 
 /* ---- The treasury ----------------------------------------------------- */

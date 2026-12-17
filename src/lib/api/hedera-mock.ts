@@ -1,18 +1,26 @@
 import "server-only";
-import { assetIdFor } from "@/lib/hedera/catalogue";
+import { assetIdFor, bundleIdFor, familyLabel, newestFirst, seasonStatus, slugOf } from "@/lib/hedera/catalogue";
 import { approvalBlocker, jobActions, refundAmount } from "@/lib/hedera/payouts";
 import type {
   CollectionDraft,
   HbarRate,
   HederaCollection,
   HederaJob,
+  HederaSeason,
   JobAction,
+  OrderRefundDraft,
   PrizePayout,
+  SeasonDraft,
+  SeasonRef,
+  StoreBundle,
+  StoreBundleDraft,
   StoreItem,
   StoreItemDraft,
   TreasuryMovement,
   TreasurySettings,
 } from "@/types/hedera";
+import { EXCLUSIVE_RARITIES } from "@/types/hedera";
+import { fromLagosInput } from "@/lib/lagos-time";
 import { GAME, MOCK_RATE, MOCK_TREASURY, seed, txIdAt, type MockState } from "./hedera-mock-data";
 
 /**
@@ -40,7 +48,9 @@ const MINT_FEE = 0.11;
 const holder = globalThis as typeof globalThis & { __bsHederaMock?: MockState };
 
 function db(): MockState {
-  const s = (holder.__bsHederaMock ??= seed(Date.now()));
+  let s = (holder.__bsHederaMock ??= seed(Date.now()));
+  // A state from before seasons had IDs and dates (a dev server's reload) starts again from the seed.
+  if (!s.seasons || !s.bundles || s.seasons.some((x) => !x.gameSeasonId)) s = holder.__bsHederaMock = seed(Date.now());
   settle(s, Date.now());
   return s;
 }
@@ -127,13 +137,21 @@ const place = (n: number) => {
 
 /* ---- The catalogue ---------------------------------------------------- */
 
+/** An item as the API sends it: its family under the collection's name now, and earned when the collection isn't sold. */
+function asSent(s: MockState, item: StoreItem): StoreItem {
+  const c = s.collections.find((x) => x.family === item.family);
+  return { ...clone(item), ...(c && { familyName: c.name }), ...(c && !c.purchasable && { access: "earned" as const, price: null }) };
+}
+
 export async function items(): Promise<StoreItem[]> {
-  return clone(db().items);
+  const s = db();
+  return s.items.map((i) => asSent(s, i));
 }
 
 export async function item(id: string): Promise<StoreItem | null> {
-  const found = db().items.find((i) => i.id === id);
-  return found ? clone(found) : null;
+  const s = db();
+  const found = s.items.find((i) => i.id === id);
+  return found ? asSent(s, found) : null;
 }
 
 export async function saveItem(id: string | null, draft: StoreItemDraft): Promise<StoreItem> {
@@ -141,21 +159,31 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
   const now = Date.now();
   const existing = id ? s.items.find((i) => i.id === id) : undefined;
   if (id && !existing) throw new Error("That item is no longer in the catalogue.");
+  // The API's own words (2026-12-15).
+  if (!EXCLUSIVE_RARITIES.includes(draft.rarity)) throw new Error("Hedera assets are Epic, Legendary or Mythic.");
+
+  const season = seasonFor(s, draft.seasonId, existing?.season ?? null);
+  // In a season, the season's dates are the window.
+  const window = season ? { saleStartsAt: null, saleEndsAt: null } : { saleStartsAt: draft.saleStartsAt, saleEndsAt: draft.saleEndsAt };
 
   if (existing) {
-    // As the API: free or for sale is fixed at creation, and the edition size once it has been on the store.
+    // As the API: free or for sale is fixed at creation, the edition size and the season once it has been on the store.
     const sizeChanged = (existing.supply?.total ?? null) !== draft.editionSize;
     if (sizeChanged && existing.publishedAt) throw new Error("The edition size is fixed once the item has been on the store.");
+    // As the API: fixed only once it has been on the store as part of a season.
+    if ((existing.season?.id ?? null) !== (season?.id ?? null) && existing.publishedAt && existing.season) {
+      throw new Error(`The season is fixed once the item has been on the store: players got it as part of ${existing.season.name}.`);
+    }
     Object.assign(existing, {
       name: draft.name,
       description: draft.description,
+      season,
       rarity: draft.rarity,
       image: draft.image,
       imageAlt: draft.imageAlt,
       price: existing.access === "sale" ? draft.price : null,
       supply: draft.editionSize === null ? null : { total: draft.editionSize, remaining: draft.editionSize - existing.sold },
-      saleStartsAt: draft.saleStartsAt,
-      saleEndsAt: draft.saleEndsAt,
+      ...window,
       published: draft.published,
       publishedAt: existing.publishedAt ?? (draft.published ? iso(now) : null),
       updatedAt: iso(now),
@@ -165,13 +193,17 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
 
   const collection = s.collections.find((c) => c.family === draft.family);
   if (!collection) throw new Error(`Register the ${draft.family} collection first: there's nothing to mint it into.`);
-  const newId = assetIdFor(draft.family, draft.name);
-  if (s.items.some((i) => i.id === newId)) throw new Error(`There's already an item with the asset ID ${newId}. Give this one another name.`);
+  if (!collection.purchasable && draft.access !== "earned") throw new Error(`Assets in the ${draft.family} collection are earned, not sold`);
+  // The game's ID for it when the admin typed one, else one from the name.
+  const newId = draft.assetId || assetIdFor(draft.family, draft.name);
+  const taken = s.items.find((i) => i.id.toLowerCase() === newId.toLowerCase());
+  if (taken) throw new Error(`${taken.name} already has the game item ID ${taken.id}. Check the ID the game uses for this one.`);
   const created: StoreItem = {
     id: newId,
     name: draft.name,
     description: draft.description,
     family: draft.family,
+    familyName: collection.name,
     rarity: draft.rarity,
     image: draft.image,
     imageAlt: draft.imageAlt,
@@ -179,9 +211,9 @@ export async function saveItem(id: string | null, draft: StoreItemDraft): Promis
     access: draft.access,
     price: draft.price,
     supply: draft.editionSize === null ? null : { total: draft.editionSize, remaining: draft.editionSize },
-    saleEndsAt: draft.saleEndsAt,
     tokenId: collection.tokenId,
-    saleStartsAt: draft.saleStartsAt,
+    season,
+    ...window,
     published: draft.published,
     publishedAt: draft.published ? iso(now) : null,
     sold: 0,
@@ -201,6 +233,125 @@ export async function setPublished(id: string, published: boolean): Promise<Stor
   if (published && !it.publishedAt) it.publishedAt = new Date().toISOString();
   it.updatedAt = new Date().toISOString();
   return clone(it);
+}
+
+/* ---- Seasons ---------------------------------------------------------- */
+
+const refOf = (x: HederaSeason): SeasonRef => ({ id: x.id, name: x.name, gameSeasonId: x.gameSeasonId, startsAt: x.startsAt, endsAt: x.endsAt });
+
+/**
+ * The season an item or bundle is being put in, as the API should check it:
+ * on the list, and not over (nothing in it could sell). One it's already in
+ * stays allowed, so an item in a season that has since ended still saves.
+ */
+function seasonFor(s: MockState, seasonId: string | null, current: SeasonRef | null): SeasonRef | null {
+  if (!seasonId) return null;
+  const found = s.seasons.find((x) => x.id === seasonId);
+  if (!found) throw new Error("That season is no longer on the list. Pick another.");
+  if (current?.id !== found.id && seasonStatus(found) === "ended") throw new Error(`${found.name} has ended: nothing in it can sell. Pick another season.`);
+  return refOf(found);
+}
+
+export async function seasons(): Promise<HederaSeason[]> {
+  return clone(newestFirst(db().seasons));
+}
+
+/**
+ * Adds a season, or changes one: everything in it follows its name and
+ * dates. As the API should: two seasons can't share a name or a season ID,
+ * whatever the capitals; the season ID is fixed once anything in the season
+ * has been on the store (the game and players' items know it by it).
+ */
+export async function saveSeason(id: string | null, draft: SeasonDraft): Promise<HederaSeason> {
+  const s = db();
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const named = s.seasons.find((x) => x.id !== id && same(x.name, draft.name));
+  if (named) throw new Error(`There's already a season called ${named.name}. Use that one.`);
+  const coded = s.seasons.find((x) => x.id !== id && same(x.gameSeasonId, draft.gameSeasonId));
+  if (coded) throw new Error(`${coded.name} already has the season ID ${coded.gameSeasonId}. Check the game's ID for this season.`);
+  // Lagos days, as the API takes them: 00:00 on the first, 23:59 on the last.
+  const dates = { startsAt: fromLagosInput(`${draft.firstDay}T00:00`), endsAt: fromLagosInput(`${draft.lastDay}T23:59`) };
+  if (Date.parse(dates.endsAt) <= Date.parse(dates.startsAt)) throw new Error("A season must end after it starts.");
+  if (id) {
+    const found = s.seasons.find((x) => x.id === id);
+    if (!found) throw new Error("That season is no longer on the list.");
+    // As the API: a change is its name and days. The season ID stays what it was made with.
+    Object.assign(found, { name: draft.name, ...dates });
+    for (const tagged of [...s.items, ...s.bundles]) if (tagged.season?.id === id) tagged.season = refOf(found);
+    return clone(found);
+  }
+  const newId = slugOf(draft.name);
+  if (!newId || s.seasons.some((x) => x.id === newId)) throw new Error("Give it a name that's different from the others.");
+  const created: HederaSeason = { id: newId, name: draft.name, gameSeasonId: draft.gameSeasonId, ...dates, createdAt: new Date().toISOString() };
+  s.seasons.push(created);
+  return clone(created);
+}
+
+/* ---- Bundles ---------------------------------------------------------- */
+
+export async function bundles(): Promise<StoreBundle[]> {
+  return clone(db().bundles);
+}
+
+export async function bundle(id: string): Promise<StoreBundle | null> {
+  const found = db().bundles.find((b) => b.id === id);
+  return found ? clone(found) : null;
+}
+
+/** As the API should: two items at least, each for sale (not free on wallet link or earned), each once. */
+function checkBundleItems(s: MockState, assetIds: string[]) {
+  if (new Set(assetIds).size < 2) throw new Error("A bundle needs two items at least.");
+  for (const id of assetIds) {
+    const it = s.items.find((i) => i.id === id);
+    if (!it) throw new Error(`${id} is no longer in the catalogue.`);
+    if (asSent(s, it).access !== "sale") throw new Error(`${it.name} isn't for sale, so it can't be sold in a bundle.`);
+  }
+}
+
+export async function saveBundle(id: string | null, draft: StoreBundleDraft): Promise<StoreBundle> {
+  const s = db();
+  const now = new Date().toISOString();
+  checkBundleItems(s, draft.assetIds);
+  const existing = id ? s.bundles.find((b) => b.id === id) : undefined;
+  if (id && !existing) throw new Error("That bundle is no longer in the store.");
+  const season = seasonFor(s, draft.seasonId, existing?.season ?? null);
+  const fields = {
+    name: draft.name,
+    description: draft.description,
+    image: draft.image,
+    imageAlt: draft.imageAlt,
+    season,
+    assetIds: [...new Set(draft.assetIds)],
+    price: draft.price,
+    // In a season, the season's dates are its window.
+    saleEndsAt: season ? null : draft.saleEndsAt,
+    published: draft.published,
+  };
+  if (existing) {
+    if ((existing.season?.id ?? null) !== (season?.id ?? null) && existing.publishedAt && existing.season) {
+      throw new Error(`The season is fixed once the bundle has been on the store: players bought it as part of ${existing.season.name}.`);
+    }
+    // Players bought it as it was: what's in it is fixed once it has been on the store.
+    const changed = existing.assetIds.join() !== fields.assetIds.join();
+    if (changed && existing.publishedAt) throw new Error("What's in a bundle is fixed once it has been on the store. Make a new bundle instead.");
+    Object.assign(existing, fields, { publishedAt: existing.publishedAt ?? (draft.published ? now : null), updatedAt: now });
+    return clone(existing);
+  }
+  const newId = bundleIdFor(draft.name);
+  if (s.bundles.some((b) => b.id === newId)) throw new Error(`There's already a bundle called ${draft.name}. Give this one another name.`);
+  const created: StoreBundle = { id: newId, ...fields, publishedAt: draft.published ? now : null, sold: 0, createdAt: now, updatedAt: now };
+  s.bundles.push(created);
+  return clone(created);
+}
+
+export async function setBundlePublished(id: string, published: boolean): Promise<StoreBundle> {
+  const s = db();
+  const found = s.bundles.find((b) => b.id === id);
+  if (!found) throw new Error("That bundle is no longer in the store.");
+  found.published = published;
+  if (published && !found.publishedAt) found.publishedAt = new Date().toISOString();
+  found.updatedAt = new Date().toISOString();
+  return clone(found);
 }
 
 /* ---- Payouts ---------------------------------------------------------- */
@@ -321,6 +472,18 @@ export async function act(id: string, action: JobAction, by: string): Promise<He
   return clone(j);
 }
 
+/** As the API: only a paid order that didn't mint, and only once. An admin's own wallet paid it, so the treasury doesn't move. */
+export async function refundOrder(orderId: string, refund: OrderRefundDraft, by: string): Promise<void> {
+  const s = db();
+  const j = s.jobs.find((x) => x.kind === "mint" && x.order?.id === orderId);
+  if (!j) throw new Error("No order has that ID.");
+  if (j.resolution?.action === "refundedManually") throw new Error("This order has already been refunded.");
+  if (j.status === "working") throw new Error("Its mint is being retried. Give it a few seconds.");
+  if (j.status === "resolved") throw new Error("This order's exclusive was minted, so it can't be refunded.");
+  const now = new Date().toISOString();
+  Object.assign(j, { status: "resolved", resolution: { action: "refundedManually", by, at: now, txId: refund.txId || null }, updatedAt: now } satisfies Partial<HederaJob>);
+}
+
 /* ---- Collections ------------------------------------------------------- */
 
 export async function collections(): Promise<HederaCollection[]> {
@@ -333,7 +496,8 @@ export async function registerCollection(d: CollectionDraft): Promise<HederaColl
   if (s.collections.some((c) => c.family === d.family)) throw new Error("That family already has a collection. Its token can't change.");
   const made: HederaCollection = {
     family: d.family,
-    name: d.name.trim() || { skin: "Skins", weapon: "Weapons", character: "Characters" }[d.family],
+    name: d.name.trim() || familyLabel(d.family),
+    purchasable: d.purchasable,
     tokenId: d.tokenId,
     recognisedBy: d.recognisedBy.trim() || null,
     metadataUri: d.metadataUri.trim() || null,
@@ -354,6 +518,7 @@ export async function createCollection(d: CollectionDraft): Promise<HederaCollec
 export async function updateCollection(d: CollectionDraft): Promise<HederaCollection> {
   const c = db().collections.find((x) => x.family === d.family);
   if (!c) throw new Error("That collection isn't registered.");
+  c.purchasable = d.purchasable;
   if (d.name.trim()) c.name = d.name.trim();
   if (d.recognisedBy.trim()) c.recognisedBy = d.recognisedBy.trim();
   if (d.metadataUri.trim()) c.metadataUri = d.metadataUri.trim();
@@ -373,6 +538,10 @@ export async function treasury() {
   const awaiting = s.payouts.filter((p) => p.status === "awaitingApproval").reduce((sum, p) => sum + p.hbar, 0);
   return {
     ...clone(s.treasury),
+    treasuryAccountId: null,
+    treasuryBalance: null,
+    prizes: { wallet: "Operator" as const, accountId: s.treasury.accountId },
+    toppedUpThisMonth: null,
     balance: balanceOf(s),
     committed: { sending: sendingTotal(s), awaitingApproval: awaiting },
     movements: clone(s.movements),

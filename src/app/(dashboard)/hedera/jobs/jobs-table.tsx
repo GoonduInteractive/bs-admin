@@ -10,21 +10,21 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { formatDate, formatDateTime, formatHbar, formatTime } from "@/lib/format";
 import { hashscanUrl } from "@/lib/hedera/links";
-import { jobActions, refundAmount } from "@/lib/hedera/payouts";
+import { jobActions, refundAmount, refundStep } from "@/lib/hedera/payouts";
 import { JOB_ACTION, JOB_KIND, JOB_PROBLEM, JOB_STATUS } from "@/lib/labels";
 import type { HederaJob, HederaNetwork, JobAction } from "@/types/hedera";
 import { actOnJobAction } from "../actions";
+import { RefundDialog } from "./refund-dialog";
 
 /** What the action does, in a line, for the button's confirm. */
 function consequence(job: HederaJob, action: JobAction): { title: string; body: string } {
   const who = `@${job.player.handle}`;
   if (action === "refund") {
-    // Live, the job doesn't name the wallet or say what arrived: the treasury refunds what it received.
-    const known = job.paidHbar !== undefined || (job.kind === "mint" && job.hbar !== null);
-    const amount = known ? ` ${formatHbar(refundAmount(job))}` : "";
+    // Live, the job doesn't name the wallet or say what arrived: the Operator wallet refunds what it received.
+    const amount = job.paidHbar !== undefined ? ` ${formatHbar(refundAmount(job))}` : "";
     return {
       title: `Refund${amount} to ${who}?`,
-      body: `It goes from the treasury back to ${job.wallet ? `${job.wallet}, ` : ""}the wallet it came from, and closes ${job.reference}. HBAR sent on Hedera can't be pulled back.`,
+      body: `It goes from the Operator wallet back to ${job.wallet ? `${job.wallet}, ` : ""}the wallet it came from, and closes ${job.reference}. HBAR sent on Hedera can't be pulled back.`,
     };
   }
   if (action === "recheck") {
@@ -48,14 +48,18 @@ function consequence(job: HederaJob, action: JobAction): { title: string; body: 
   }
   return {
     title: `Retry the mint for ${job.reference}?`,
-    body: `${job.item} goes back into the mint queue with the same idempotency key, so it can't be minted twice.`,
+    body: `${job.item} goes back into the mint queue with the same idempotency key, so it can't be minted twice.${
+      job.via === "purchase" ? " If you've already sent the player a refund, record that instead: a retry would give them the exclusive too." : ""
+    }`,
   };
 }
 
 function ActionButtons({ job, size = "sm" }: { job: HederaJob; size?: "sm" | "default" }) {
   const [pending, start] = useTransition();
   const [asking, setAsking] = useState<JobAction | null>(null);
+  const [refunding, setRefunding] = useState(false);
   const actions = jobActions(job);
+  const refundable = refundStep(job) === "record";
   if (job.status === "working") {
     return (
       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -65,7 +69,7 @@ function ActionButtons({ job, size = "sm" }: { job: HederaJob; size?: "sm" | "de
       </span>
     );
   }
-  if (!actions.length) return null;
+  if (!actions.length && !refundable) return null;
   const said = asking ? consequence(job, asking) : null;
   return (
     <div className="flex flex-wrap justify-end gap-1.5">
@@ -81,6 +85,14 @@ function ActionButtons({ job, size = "sm" }: { job: HederaJob; size?: "sm" | "de
           {JOB_ACTION[a].label}
         </Button>
       ))}
+      {refundable && (
+        <>
+          <Button size={size} variant="outline" disabled={pending} aria-label={`Record a refund: ${job.reference}`} onClick={() => setRefunding(true)}>
+            Record refund
+          </Button>
+          <RefundDialog job={{ ...job, order: job.order! }} open={refunding} onOpenChange={setRefunding} />
+        </>
+      )}
       <ConfirmDialog
         open={!!asking}
         onOpenChange={(o) => !o && setAsking(null)}
@@ -165,7 +177,12 @@ function JobDetail({ job, network }: { job: HederaJob; network: HederaNetwork })
         {job.resolution && (
           <div className="rounded-lg bg-moss-soft px-3 py-2.5 text-sm text-moss">
             <p>
-              {job.resolution.action === "paidManually" ? "Paid by hand from Payouts" : JOB_ACTION[job.resolution.action].done} by {job.resolution.by},{" "}
+              {job.resolution.action === "paidManually"
+                ? "Paid by hand from Payouts"
+                : job.resolution.action === "refundedManually"
+                  ? "Refund recorded"
+                  : JOB_ACTION[job.resolution.action].done}{" "}
+              by {job.resolution.by},{" "}
               {formatDateTime(job.resolution.at)}.
             </p>
             {job.resolution.txId && job.resolution.txId !== job.txId && (
@@ -178,6 +195,11 @@ function JobDetail({ job, network }: { job: HederaJob; network: HederaNetwork })
         <div className="flex justify-start">
           <ActionButtons job={job} size="default" />
         </div>
+        {refundStep(job) === "unknown" && (
+          <p className="text-sm text-muted-foreground">
+            A refund can&apos;t be recorded for it yet: its order, {job.reference}, couldn&apos;t be found in Transactions.
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">Every transaction here, and the wallets in it, are public on Hedera.</p>
       </div>
     </>

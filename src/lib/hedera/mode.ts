@@ -38,11 +38,12 @@ export const HEDERA_LIVE = HEDERA_MODE === "live";
 export const HEDERA_TOURNAMENT_PRIZES = HEDERA_ON;
 
 /**
- * Recording a payout an admin paid by hand from their own wallet. The API has
- * no route for it, so only the mock offers it; live, a failed payout is
- * retried instead.
+ * Recording a payout an admin paid by hand from their own wallet: the mock,
+ * and live since the API has the route (`/payouts/{id}/paid-by-hand`, dev
+ * API 2026-12-10). Where it hasn't (production until it's deployed), sending
+ * says so in the dialog.
  */
-export const HEDERA_MANUAL_PAYOUTS = HEDERA_MODE === "mock";
+export const HEDERA_MANUAL_PAYOUTS = HEDERA_MODE === "mock" || HEDERA_MODE === "live";
 
 /**
  * The first line of every Hedera page. The section's layout 404s too, but a

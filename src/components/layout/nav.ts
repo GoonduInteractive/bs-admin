@@ -2,7 +2,6 @@ import {
   ArrowLeftRight,
   BookOpen,
   Gem,
-  HandCoins,
   Landmark,
   LayoutDashboard,
   ListRestart,
@@ -37,7 +36,8 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
-    label: "Competition",
+    // "Tournaments", as the website's menu says since 2026-12-08 (it was Competition).
+    label: "Tournaments",
     items: [
       { title: "Tournaments", href: "/tournaments", icon: Trophy },
       { title: "Players", href: "/players", icon: Users },
@@ -58,9 +58,8 @@ export const HEDERA_NAV: NavGroup = {
   label: "Hedera",
   items: [
     { title: "Game store", href: "/hedera/store", icon: Gem },
-    { title: "Payouts", href: "/hedera/payouts", icon: HandCoins },
     { title: "Hedera jobs", href: "/hedera/jobs", icon: ListRestart },
-    { title: "Treasury", href: "/hedera/treasury", icon: Landmark },
+    { title: "Finance", href: "/hedera/finance", icon: Landmark },
   ],
 };
 

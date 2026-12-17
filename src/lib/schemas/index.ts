@@ -3,7 +3,7 @@ import { SPLIT_TOLERANCE, splitTotal } from "@/lib/tournaments";
 import { CUSTOM_COLOUR_ID, MAX_CUSTOM_COLOURS, STANDARD_COLOURS, STANDARD_COLOUR_IDS, colourNameTaken } from "@/lib/colours";
 import { COVER_BAND } from "@/lib/labels";
 import type { CoverBand } from "@/types";
-import { ASSET_FAMILIES, ASSET_RARITIES, PRICE_CURRENCIES, TOURNAMENT_PRIZE_TYPES } from "@/types/hedera";
+import { ASSET_RARITIES, EXCLUSIVE_RARITIES, PRICE_CURRENCIES, TOURNAMENT_PRIZE_TYPES } from "@/types/hedera";
 
 /**
  * Form and action schemas. The same schema validates in the browser (through
@@ -334,6 +334,8 @@ export const tournamentSchema = z
     slots: z.coerce.number<number>().int("Whole players only"),
     /** Rewards on offer or not; the items are set up in the game backend. */
     inGameRewards: z.boolean(),
+    /** Only players who own a Hedera exclusive can register. Offered only while the Hedera screens are on. */
+    requiresExclusive: z.boolean(),
     featured: z.boolean(),
     /**
      * How it pays (the Hedera doc: cash, HBAR or both, per tournament).
@@ -383,23 +385,38 @@ const hbarAmount = (what: string) =>
   z.coerce
     .number<number>()
     .gt(0, `${what} must be more than 0 HBAR`)
-    .max(100_000_000, `${what} is more HBAR than the treasury could hold`)
+    .max(100_000_000, `${what} is more HBAR than the Operator wallet could hold`)
     .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, "Two decimal places at most");
 
 /**
- * A game store item, as the form edits it. The asset ID and collection are
- * not here: they follow from the name and family on creation and never change.
- * Dates are Lagos-time `datetime-local` values.
+ * An ID typed to match the game's: an item's asset ID, a season's ID. Letters,
+ * numbers, dots, dashes and underscores, starting with a letter or number.
+ */
+const GAME_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const GAME_ID_MESSAGE = "Letters, numbers, dashes, dots and underscores only, as the game has it";
+
+/**
+ * A game store item, as the form edits it. The collection follows from the
+ * family. Dates are Lagos-time `datetime-local` values; in a season they're
+ * ignored, the season's dates rule.
  */
 export const storeItemSchema = z
   .object({
     name: z.string().trim().min(3, "Give it a name").max(60),
+    /** A new item's game item ID; "": `bs-<family>-<name>`. Fixed once added. */
+    assetId: z
+      .string()
+      .trim()
+      .max(64, "64 characters at most")
+      .refine((v) => !v || GAME_ID.test(v), GAME_ID_MESSAGE),
     description: z.string().trim().min(10, "Describe it for players").max(300),
-    family: z.enum(ASSET_FAMILIES),
-    rarity: z.enum(ASSET_RARITIES),
+    family: z.string().min(1, "Pick the family it belongs to"),
+    // An item from before 2026-12-15 may be Common or Rare: the API takes neither now, so saving it means picking again.
+    rarity: z.enum(ASSET_RARITIES).refine((r) => EXCLUSIVE_RARITIES.includes(r), "Hedera exclusives are Epic, Legendary or Mythic: pick one"),
     image: z.string().min(1, "Add the picture players see"),
     imageAlt: z.string().trim().min(3, "Describe the picture for screen readers").max(120),
-    access: z.enum(["sale", "free"]),
+    /** `earned` follows from the family: its collection isn't sold. */
+    access: z.enum(["sale", "free", "earned"]),
     priceAmount: z.coerce.number<number>(),
     priceCurrency: z.enum(PRICE_CURRENCIES),
     limited: z.boolean(),
@@ -407,17 +424,56 @@ export const storeItemSchema = z
     saleStartsAt: z.string().optional(),
     saleEndsAt: z.string().optional(),
     published: z.boolean(),
+    /** "": no season. */
+    seasonId: z.string(),
   })
-  .refine((v) => v.access === "free" || v.priceAmount > 0, { path: ["priceAmount"], message: "Set a price, or make it free on wallet link" })
-  .refine((v) => v.access === "free" || v.priceAmount <= 10_000_000, { path: ["priceAmount"], message: "That price is too high to be right" })
-  .refine((v) => v.access === "free" || Math.abs(v.priceAmount * 100 - Math.round(v.priceAmount * 100)) < 1e-6, {
+  .refine((v) => v.access !== "sale" || v.priceAmount > 0, { path: ["priceAmount"], message: "Set a price, or make it free on wallet link" })
+  .refine((v) => v.access !== "sale" || v.priceAmount <= 10_000_000, { path: ["priceAmount"], message: "That price is too high to be right" })
+  .refine((v) => v.access !== "sale" || Math.abs(v.priceAmount * 100 - Math.round(v.priceAmount * 100)) < 1e-6, {
     path: ["priceAmount"],
     message: "Two decimal places at most",
   })
   .refine((v) => !v.limited || v.editionSize >= 1, { path: ["editionSize"], message: "A limited edition needs at least 1" })
   .refine((v) => !v.limited || v.editionSize <= 1_000_000, { path: ["editionSize"], message: "Over 1,000,000? Make it unlimited" })
-  .refine((v) => !v.saleStartsAt || !v.saleEndsAt || v.saleEndsAt > v.saleStartsAt, { path: ["saleEndsAt"], message: "It must end after it starts" });
+  .refine((v) => !!v.seasonId || !v.saleStartsAt || !v.saleEndsAt || v.saleEndsAt > v.saleStartsAt, {
+    path: ["saleEndsAt"],
+    message: "It must end after it starts",
+  });
 export type StoreItemInput = z.infer<typeof storeItemSchema>;
+
+/**
+ * A season, mirroring the game's: the same name and season ID, and its first
+ * and last days (`<input type="date">`, Lagos).
+ */
+export const seasonSchema = z
+  .object({
+    name: z.string().trim().min(3, "Give the season a name, like Christmas 2026").max(40, "40 characters at most"),
+    gameSeasonId: z.string().trim().min(2, "Type the game's ID for this season").max(40, "40 characters at most").regex(GAME_ID, GAME_ID_MESSAGE),
+    startsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick its first day"),
+    endsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick its last day"),
+  })
+  .refine((v) => v.endsOn >= v.startsOn, { path: ["endsOn"], message: "It must end on or after its first day" });
+export type SeasonInput = z.infer<typeof seasonSchema>;
+
+export const bundleSchema = z
+  .object({
+    name: z.string().trim().min(3, "Give the bundle a name").max(60),
+    description: z.string().trim().max(300),
+    /** "": no season. */
+    seasonId: z.string(),
+    assetIds: z.array(z.string()).min(2, "Pick two items at least"),
+    priceAmount: z.coerce.number<number>(),
+    priceCurrency: z.enum(PRICE_CURRENCIES),
+    /** "": the items' own pictures stand in. */
+    image: z.string(),
+    imageAlt: z.string().trim().min(3, "Describe the bundle's picture for screen readers").max(120),
+    saleEndsAt: z.string().optional(),
+    published: z.boolean(),
+  })
+  .refine((v) => v.priceAmount > 0, { path: ["priceAmount"], message: "Set the bundle's price" })
+  .refine((v) => v.priceAmount <= 10_000_000, { path: ["priceAmount"], message: "That price is too high to be right" })
+  .refine((v) => Math.abs(v.priceAmount * 100 - Math.round(v.priceAmount * 100)) < 1e-6, { path: ["priceAmount"], message: "Two decimal places at most" });
+export type BundleInput = z.infer<typeof bundleSchema>;
 
 export const holdPayoutSchema = z.object({
   reason: z.string().trim().min(5, "Say why, for whoever picks it up next").max(300),
@@ -432,16 +488,40 @@ export const rejectIdentitySchema = z.object({
  * payer's account, then the second and nanosecond: `0.0.4521@1732371000.123456789`,
  * or HashScan's spelling with dashes, which is turned into the first.
  */
+const HEDERA_TX = /^0\.0\.\d+[@-]\d{9,10}[.-]\d{1,9}$/;
+const HEDERA_TX_MESSAGE = "Paste the transaction ID, like 0.0.4521@1732371000.123456789";
+const hederaTxId = (v: string) => v.replace(/^(0\.0\.\d+)-(\d+)-(\d+)$/, "$1@$2.$3");
+
 export const manualPayoutSchema = z.object({
-  txId: z
-    .string()
-    .trim()
-    .regex(/^0\.0\.\d+[@-]\d{9,10}[.-]\d{1,9}$/, "Paste the transaction ID, like 0.0.4521@1732371000.123456789")
-    .transform((v) => v.replace(/^(0\.0\.\d+)-(\d+)-(\d+)$/, "$1@$2.$3")),
+  txId: z.string().trim().regex(HEDERA_TX, HEDERA_TX_MESSAGE).transform(hederaTxId),
   from: z.string().trim().regex(/^0\.0\.\d+$/, "The account you sent it from, like 0.0.4521"),
   note: z.string().trim().max(300).optional(),
 });
 export type ManualPayoutInput = z.input<typeof manualPayoutSchema>;
+
+/**
+ * A store order's refund, already sent from an admin's own wallet. The amount
+ * stays text, as the API takes it. The transaction ID may be left out, but the
+ * player then has nothing to look up; only HBAR's has a spelling to check.
+ */
+export const refundOrderSchema = z
+  .object({
+    amount: z
+      .string()
+      .trim()
+      .regex(/^\d{1,12}(\.\d{1,8})?$/, "Type the amount as a number, like 1.5, with 8 decimal places at most")
+      .refine((v) => Number(v) > 0, "The refund must be more than 0"),
+    currency: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{2,12}$/, "The currency you sent, like HBAR")
+      .transform((v) => v.toLowerCase()),
+    txId: z.string().trim().max(200, "That's too long to be a transaction ID"),
+    note: z.string().trim().min(3, "Say why it's refunded: the player reads this").max(300, "300 characters at most"),
+  })
+  .refine((v) => v.currency !== "hbar" || !v.txId || HEDERA_TX.test(v.txId), { path: ["txId"], message: HEDERA_TX_MESSAGE })
+  .transform((v) => ({ ...v, txId: v.currency === "hbar" ? hederaTxId(v.txId) : v.txId }));
+export type RefundOrderInput = z.input<typeof refundOrderSchema>;
 
 export const treasurySettingsSchema = z
   .object({
@@ -468,18 +548,20 @@ export const treasurySettingsSchema = z
 export type TreasurySettingsInput = z.infer<typeof treasurySettingsSchema>;
 
 /**
- * An HTS collection: the family, its token (made by the API when it's
- * created, so empty then; typed in only to register one made elsewhere),
- * then what players read about it. Empty fields are left to the API (the
- * name defaults to the family's).
+ * An HTS collection: the family's ID and whether its exclusives are sold, its
+ * token (made by the API when it's created, so empty then; typed in only to
+ * register one made elsewhere), then what players read about it. Empty fields
+ * are left to the API.
  */
 export const collectionSchema = z.object({
-  family: z.enum(ASSET_FAMILIES),
+  /** The API's own rule for it. */
+  family: z.string().trim().regex(/^[a-z][a-z0-9-]{0,30}$/, "Lowercase letters, numbers and dashes, starting with a letter, 31 at most"),
+  purchasable: z.boolean(),
   tokenId: z
     .string()
     .trim()
     .refine((v) => v === "" || /^0\.0\.\d+$/.test(v), "The token's ID on Hedera, like 0.0.5162283"),
-  name: z.string().trim().max(60, "60 characters at most"),
+  name: z.string().trim().min(2, "Give it a name, like Skins").max(60, "60 characters at most"),
   recognisedBy: z.string().trim().max(120, "120 characters at most"),
   metadataUri: z
     .string()

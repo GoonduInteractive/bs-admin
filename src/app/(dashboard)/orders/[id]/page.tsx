@@ -9,7 +9,8 @@ import { Thumb } from "@/components/shared/thumb";
 import { NotFoundError } from "@/lib/api/client";
 import { getOrder, getTransactionsFor } from "@/lib/api/orders";
 import { formatDateTime, formatNaira } from "@/lib/format";
-import { ORDER_STATUS, orderBadge, PAYMENT_METHOD, TRANSACTION_STATUS, TRANSACTION_TYPE } from "@/lib/labels";
+import { ORDER_STATUS, orderBadge, PAYMENT_METHOD, TRANSACTION_STATUS } from "@/lib/labels";
+import { orderItemsType, transactionTypeLabel } from "@/lib/order-items";
 import { cn } from "@/lib/utils";
 import type { OrderStatus } from "@/types";
 import { OrderActions } from "./order-actions";
@@ -258,7 +259,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 {transactions.map((t) => (
                   <li key={t.id} className="px-5 py-3">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-medium">{TRANSACTION_TYPE[t.type]}</p>
+                      <p className="text-sm font-medium">{transactionTypeLabel(t.type, orderItemsType(order.lines))}</p>
                       <p className={cn("text-sm font-medium tabular", t.direction === "out" && "text-flare")}>
                         {t.direction === "out" ? "−" : ""}
                         {formatNaira(t.amount)}

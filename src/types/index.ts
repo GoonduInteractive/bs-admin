@@ -297,6 +297,9 @@ export type ApiOrderStatus = "pending_payment" | "paid" | "fulfilled" | "cancell
 export type PaymentMethod = "paystack" | "bankTransfer" | "card" | "hbar";
 
 /** One line of an order. The API sends a SKU but no product name or picture yet, so `name` may be the SKU and `image` absent. */
+/** What an order bought, for the money tables: merch, comics, or both (`lib/order-items.ts`). */
+export type OrderItemsType = "merch" | "comic" | "both";
+
 export type OrderLine = {
   kind: "product" | "comic";
   refId: string;
@@ -365,8 +368,12 @@ export type Order = {
 /* Transactions                                                        */
 /* ------------------------------------------------------------------ */
 
-/** `order` and `tournamentEntry` are the API's: it doesn't say whether a store order was merch or a comic. */
-export type TransactionType = "merch" | "comic" | "order" | "tournamentEntry" | "prizePayout" | "refund";
+/**
+ * `order`, `gameStore` and `tournamentEntry` are the API's: it doesn't say
+ * whether a merch store order was merch or a comic. `gameStore` is a Hedera
+ * exclusive or bundle, paid through NOWPayments (since 2026-12-15).
+ */
+export type TransactionType = "merch" | "comic" | "order" | "gameStore" | "tournamentEntry" | "prizePayout" | "refund";
 export type TransactionStatus = "successful" | "pending" | "failed" | "reversed";
 
 export type Transaction = {
@@ -383,6 +390,10 @@ export type Transaction = {
   party: { name: string; email: string };
   /** The order or tournament this moved money for. */
   relatedId?: string;
+  /** A game store payment's item, and its order's number ("HO-35"), as the ledger names them: the admin has no page for the order. */
+  hederaOrder?: { item: string | null; reference: string | null };
+  /** What the player sent in crypto through NOWPayments: what arrived, else what was asked. */
+  paidIn?: { amount: number; currency: string };
   createdAt: string;
 };
 
@@ -565,6 +576,13 @@ export type Tournament = {
   bracket: BracketRound[];
   participants: Participant[];
   featured: boolean;
+  /**
+   * Only players who own a Hedera exclusive can register on the website
+   * (`requires_hedera_exclusive`, since 2026-12-17). Absent: the API didn't
+   * say. An edit sends the whole tournament and the API reads a missing one as
+   * off, so whatever it said has to go back with every save.
+   */
+  requiresExclusive?: boolean;
   /**
    * The API's qualifier leaderboard, when more players entered than the
    * 32-seat bracket holds - ranked, with who goes through. Absent: the admin

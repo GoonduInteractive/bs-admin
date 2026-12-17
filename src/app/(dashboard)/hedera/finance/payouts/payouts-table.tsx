@@ -22,18 +22,22 @@ import {
   releasePayoutAction,
   retryPayoutAction,
   verifyIdentityAction,
-} from "../actions";
-import { ReasonDialog } from "../reason-dialog";
+} from "../../actions";
+import { ReasonDialog } from "../../reason-dialog";
+import { IdPictures } from "./id-pictures";
 import { ManualPayoutDialog } from "./manual-payout-dialog";
 
 export type PayoutRow = PrizePayout & { identityStatus: IdentityStatus; blocker: string | null };
 
 /**
  * What this build can do beyond approve, hold and release. Live: reject a
- * payout for good, and retry a failed one here (the API's routes). Mock:
- * record one paid by hand, which the API has no route for.
+ * payout for good, and retry a failed one here (the API's routes). Both:
+ * record one paid by hand (live through `/paid-by-hand` since 2026-12-10).
  */
 export type PayoutAbilities = { rejectAndRetry: boolean; payByHand: boolean };
+
+/** The wallet prizes are sent from: what it has left for them (null when the API doesn't say), and why nothing can be sent from it, if so. */
+export type PrizeSource = { name: string; accountId: string; free: number | null; cantSend: string | null };
 
 /** "HashPack" or "Embedded wallet, Google sign-in"; null when the API doesn't say (live). */
 const walletKind = (w: NonNullable<PrizePayout["wallet"]>) =>
@@ -62,7 +66,7 @@ function TxLink({ network, txId }: { network: HederaNetwork; txId: string }) {
   );
 }
 
-function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: HederaNetwork; free: number; can: PayoutAbilities }) {
+function PayoutDetail({ p, network, from, can }: { p: PayoutRow; network: HederaNetwork; from: PrizeSource; can: PayoutAbilities }) {
   const [pending, start] = useTransition();
   const [approving, setApproving] = useState(false);
   const [holding, setHolding] = useState(false);
@@ -76,8 +80,12 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
       if ("error" in res) toast.error(res.error);
       else toast.success(done);
     });
-  const short = p.status === "awaitingApproval" && !p.blocker && free < p.hbar;
-  // The fallback when the automatic payout can't go: only to the verified wallet, once identity is cleared.
+  // Nothing to send it with: it can still be paid by hand.
+  const unsendable =
+    p.blocker || (p.status !== "awaitingApproval" && p.status !== "failed")
+      ? null
+      : (from.cantSend ?? (from.free !== null && from.free < p.hbar ? `The ${from.name} has ${formatHbar(from.free)} free: not enough. Top it up, or pay it by hand.` : null));
+  // The other way to pay one: only to the verified wallet, once identity is cleared.
   const canPayByHand = can.payByHand && (p.status === "failed" || p.status === "awaitingApproval") && !p.blocker;
   const canRetry = can.rejectAndRetry && p.status === "failed";
 
@@ -128,23 +136,34 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
             Identity check
           </h3>
           {p.identity.details ? (
-            <dl className="mt-3 grid grid-cols-2 gap-3">
-              <Fact label="Full name">{p.identity.details.fullName}</Fact>
-              <Fact label="Date of birth">{formatDate(`${p.identity.details.dateOfBirth}T12:00:00.000Z`)}</Fact>
-              <Fact label="ID">{ID_TYPE[p.identity.details.idType]}</Fact>
-              <Fact label="ID number">
-                <span className="font-mono">•••• {p.identity.details.idLast4}</span>
-              </Fact>
-              {p.identity.submittedAt && <Fact label="Sent">{formatDateTime(p.identity.submittedAt)}</Fact>}
-              {p.identity.reviewedAt && (
-                <Fact label={p.identity.state === "rejected" ? "Rejected" : "Verified"}>
-                  {p.identity.reviewedBy}, {formatDateTime(p.identity.reviewedAt)}
+            <>
+              <dl className="mt-3 grid grid-cols-2 gap-3">
+                <Fact label="Full name">{p.identity.details.fullName}</Fact>
+                <Fact label="Date of birth">{formatDate(`${p.identity.details.dateOfBirth}T12:00:00.000Z`)}</Fact>
+                <Fact label="ID">{ID_TYPE[p.identity.details.idType]}</Fact>
+                {/* In full, so it can be checked against the pictures and audited (the user, 2026-12-08). */}
+                <Fact label="ID number">
+                  <span className="font-mono break-all select-all">{p.identity.details.idNumber}</span>
                 </Fact>
+                {p.identity.submittedAt && <Fact label="Sent">{formatDateTime(p.identity.submittedAt)}</Fact>}
+                {p.identity.reviewedAt && (
+                  <Fact label={p.identity.state === "rejected" ? "Rejected" : "Verified"}>
+                    {p.identity.reviewedBy}, {formatDateTime(p.identity.reviewedAt)}
+                  </Fact>
+                )}
+              </dl>
+              {p.identity.details.pictures ? (
+                <IdPictures pictures={p.identity.details.pictures} passport={p.identity.details.idType === "passport"} who={who} />
+              ) : (
+                <p className="mt-3 rounded-lg bg-paper px-3 py-2 text-sm">
+                  No pictures of the ID: this check was sent before they were required.
+                  {p.identityStatus === "toReview" && " Reject it to ask the winner to send it again with them."}
+                </p>
               )}
-            </dl>
+            </>
           ) : (
             <p className="mt-2 text-sm text-muted-foreground">
-              {p.identityStatus === "notNeeded" ? "Not needed: the prize is under the threshold set on Treasury." : "The winner hasn't sent it yet. The website asks them to."}
+              {p.identityStatus === "notNeeded" ? "Not needed: the prize is under the threshold set on Finance." : "The winner hasn't sent it yet. The website asks them to."}
             </p>
           )}
           {p.identity.state === "rejected" && p.identity.note && (
@@ -198,11 +217,11 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
               {p.failure ?? "The network refused it."}{" "}
               {can.rejectAndRetry ? (
                 <>
-                  Retry it below, or from{" "}
+                  Retry it below or from{" "}
                   <Link href="/hedera/jobs" className="font-medium underline">
                     Hedera jobs
                   </Link>
-                  .
+                  , or pay it by hand.
                 </>
               ) : (
                 <>
@@ -219,16 +238,28 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
 
       {(p.status === "awaitingApproval" || p.status === "held" || canPayByHand || canRetry) && (
         <SheetFooter className="border-t p-6">
-          {p.status === "awaitingApproval" && (p.blocker || short) && (
-            <p className="text-sm text-muted-foreground">{p.blocker ?? `The treasury has ${formatHbar(free)} free: not enough. Top it up first.`}</p>
-          )}
+          {(p.blocker || unsendable) && <p className="text-sm text-muted-foreground">{p.blocker ?? unsendable}</p>}
           <div className="flex flex-wrap gap-2">
             {p.status === "awaitingApproval" && (
+              <Button disabled={pending || !!p.blocker || !!unsendable} onClick={() => setApproving(true)}>
+                {pending && <Loader2 className="animate-spin" />}
+                Approve and send
+              </Button>
+            )}
+            {canRetry && (
+              <Button disabled={pending || !!unsendable} onClick={() => run(() => retryPayoutAction(p.id), `Sending ${formatHbar(p.hbar)} to ${who} again`)}>
+                {pending && <Loader2 className="animate-spin" />}
+                Retry payout
+              </Button>
+            )}
+            {canPayByHand && (
+              <Button variant="outline" disabled={pending} onClick={() => setPayingByHand(true)}>
+                <HandCoins />
+                Paid by hand
+              </Button>
+            )}
+            {p.status === "awaitingApproval" && (
               <>
-                <Button disabled={pending || !!p.blocker || short} onClick={() => setApproving(true)}>
-                  {pending && <Loader2 className="animate-spin" />}
-                  Approve and send
-                </Button>
                 <Button variant="outline" disabled={pending} onClick={() => setHolding(true)}>
                   Hold
                 </Button>
@@ -244,18 +275,6 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
                 Release the hold
               </Button>
             )}
-            {canRetry && (
-              <Button disabled={pending} onClick={() => run(() => retryPayoutAction(p.id), `Sending ${formatHbar(p.hbar)} to ${who} again`)}>
-                {pending && <Loader2 className="animate-spin" />}
-                Retry payout
-              </Button>
-            )}
-            {canPayByHand && (
-              <Button variant={p.status === "failed" ? "default" : "ghost"} disabled={pending} onClick={() => setPayingByHand(true)}>
-                <HandCoins />
-                Paid by hand
-              </Button>
-            )}
           </div>
         </SheetFooter>
       )}
@@ -266,7 +285,7 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
         title={`Send ${formatHbar(p.hbar)} to ${who}?`}
         description={
           <>
-            From the treasury to {p.wallet?.accountId}, {p.player.name}&apos;s verified wallet, for {prizeFor(p)}. HBAR sent on
+            From the {from.name} ({from.accountId}) to {p.wallet?.accountId}, {p.player.name}&apos;s verified wallet, for {prizeFor(p)}. HBAR sent on
             Hedera can&apos;t be pulled back, and the transfer is public.
           </>
         }
@@ -325,7 +344,17 @@ function PayoutDetail({ p, network, free, can }: { p: PayoutRow; network: Hedera
 
 /* ---- The table ---------------------------------------------------------- */
 
-export function PayoutsTable({ rows, network, free, can }: { rows: PayoutRow[]; network: HederaNetwork; free: number; can: PayoutAbilities }) {
+export function PayoutsTable({
+  rows,
+  network,
+  from,
+  can,
+}: {
+  rows: PayoutRow[];
+  network: HederaNetwork;
+  from: PrizeSource;
+  can: PayoutAbilities;
+}) {
   const [openId, setOpenId] = useState<string | null>(null);
   const open = rows.find((r) => r.id === openId) ?? null;
 
@@ -456,7 +485,7 @@ export function PayoutsTable({ rows, network, free, can }: { rows: PayoutRow[]; 
         empty={{ icon: HandCoins, title: "No HBAR prizes yet", description: "Payouts appear here when a tournament that pays in HBAR confirms its results." }}
       />
       <Sheet open={!!open} onOpenChange={(o) => !o && setOpenId(null)}>
-        <SheetContent className="flex w-full flex-col gap-0 sm:max-w-md">{open && <PayoutDetail key={open.id} p={open} network={network} free={free} can={can} />}</SheetContent>
+        <SheetContent className="flex w-full flex-col gap-0 sm:max-w-md">{open && <PayoutDetail key={open.id} p={open} network={network} from={from} can={can} />}</SheetContent>
       </Sheet>
     </>
   );

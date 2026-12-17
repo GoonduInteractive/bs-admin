@@ -4,7 +4,8 @@ import type { HederaJob, IdentityStatus, JobAction, PrizePayout } from "@/types/
  * Payout and job rules, pure so the table, the sheet and the server actions
  * agree. The doc: every payout needs an admin's approval, goes only to the
  * verified linked wallet, and above a threshold the winner first completes a
- * light identity check (name, date of birth, ID).
+ * light identity check (name, date of birth, ID number, and pictures of the
+ * ID since 2026-12-08).
  */
 
 /** Whether this prize needs the identity check: it's above the threshold. */
@@ -39,11 +40,19 @@ export function readyToApprove(p: PrizePayout, threshold: number): boolean {
   return p.status === "awaitingApproval" && approvalBlocker(p, threshold) === null;
 }
 
+/** An amount as the API takes it: a decimal string, at most 8 places, no exponent, no trailing zeros. */
+export function hbarText(n: number): string {
+  const [whole, fraction = ""] = n.toFixed(8).split(".");
+  const kept = fraction.replace(/0+$/, "");
+  return kept ? `${whole}.${kept}` : whole;
+}
+
 /**
  * What an admin can do about a job. A mint is retried (the idempotency key
- * means a retry never mints twice); a paid mint can be refunded instead; a
- * payment the gateway never confirmed is checked again on the Mirror Node;
- * HBAR that came in short or late goes back; a failed payout is retried.
+ * means a retry never mints twice); a payment the gateway never confirmed is
+ * checked again on the Mirror Node; HBAR that came in short or late goes back;
+ * a failed payout is retried. A purchase that can't mint is refunded by hand
+ * and put on record instead (`refundStep`): nothing here sends that money.
  */
 export function jobActions(job: Pick<HederaJob, "problem" | "via" | "status" | "actions">): JobAction[] {
   if (job.status !== "open") return [];
@@ -51,7 +60,7 @@ export function jobActions(job: Pick<HederaJob, "problem" | "via" | "status" | "
   if (job.actions) return job.actions;
   switch (job.problem) {
     case "mintFailed":
-      return job.via === "purchase" ? ["retry", "refund"] : ["retry"];
+      return ["retry"];
     case "paymentUnconfirmed":
       return ["recheck"];
     case "underpaid":
@@ -62,13 +71,23 @@ export function jobActions(job: Pick<HederaJob, "problem" | "via" | "status" | "
   }
 }
 
+/**
+ * Whether a job's order can have a refund put on record: a paid order that
+ * didn't mint. `unknown`: it's one of those, but nothing says which order it
+ * is, so there's no ID to record it against.
+ */
+export function refundStep(job: Pick<HederaJob, "kind" | "via" | "status" | "order">): "record" | "unknown" | null {
+  if (job.status !== "open" || job.kind !== "mint" || job.via !== "purchase") return null;
+  return job.order ? "record" : "unknown";
+}
+
 /** How many jobs were closed in the last `days` days. */
 export function resolvedWithin(jobs: HederaJob[], days: number, now = Date.now()): number {
   const since = now - days * 86_400_000;
   return jobs.filter((j) => j.status === "resolved" && Date.parse(j.resolution?.at ?? j.updatedAt) >= since).length;
 }
 
-/** What a refund sends back: whatever arrived. */
+/** What refunding a payment sends back: whatever arrived. */
 export function refundAmount(job: Pick<HederaJob, "paidHbar" | "hbar">): number {
   return job.paidHbar ?? job.hbar ?? 0;
 }

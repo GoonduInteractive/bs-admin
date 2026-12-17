@@ -2,9 +2,12 @@ import "server-only";
 import type {
   HederaCollection,
   HederaJob,
+  HederaSeason,
   HederaNetwork,
   LinkedWallet,
   PrizePayout,
+  SeasonRef,
+  StoreBundle,
   StoreItem,
   TreasuryMovement,
 } from "@/types/hedera";
@@ -16,8 +19,8 @@ import type {
  *
  * Matched to the website's mock (`beyond-service-hedera`,
  * `lib/api/hedera-mock-data.ts`) where both show the same thing: the same
- * eight exclusives with the same IDs, prices and editions, the same three
- * collections, the same treasury account and HBAR rate, and the website mock
+ * eight exclusives and two trophies with the same IDs, prices and editions, the
+ * same four collections, the same treasury account and HBAR rate, and the website mock
  * player's three prizes (`prz-eastern-cup-2`, `prz-lagos-weekly-5`,
  * `prz-abuja-open-3`), here as Chiamaka's. The rest is invented to put every
  * state on screen. The art is the admin's own four character files; the two
@@ -26,8 +29,13 @@ import type {
 
 export const MOCK_NETWORK: HederaNetwork = "testnet";
 
-/** One collection per asset family (the doc), on testnet. */
-export const MOCK_COLLECTIONS = { skin: "0.0.5104201", weapon: "0.0.5104202", character: "0.0.5104203" } as const;
+/** One collection per asset family (the doc), on testnet. Trophies are earned in the game, never sold. */
+export const MOCK_COLLECTIONS = [
+  { family: "skin", name: "Skins", purchasable: true, tokenId: "0.0.5104201" },
+  { family: "weapon", name: "Weapons", purchasable: true, tokenId: "0.0.5104202" },
+  { family: "character", name: "Characters", purchasable: true, tokenId: "0.0.5104203" },
+  { family: "trophy", name: "Trophies", purchasable: false, tokenId: "0.0.5104204" },
+] as const;
 
 /** Goondu's treasury: receives HBAR payments, pays prizes and refunds. */
 export const MOCK_TREASURY = "0.0.5104100";
@@ -39,6 +47,9 @@ export const GAME = "Beyond Service: Trial of the Gods";
 
 export type MockState = {
   items: StoreItem[];
+  /** The season tags, as the admin keeps them. */
+  seasons: HederaSeason[];
+  bundles: StoreBundle[];
   payouts: PrizePayout[];
   jobs: HederaJob[];
   treasury: {
@@ -63,6 +74,20 @@ export function txIdAt(payer: string, at: number, n: number): string {
   return `${payer}@${Math.floor(at / 1000)}.${String((n * 7919 + 104729) % 1_000_000_000).padStart(9, "0")}`;
 }
 
+/**
+ * A drawn stand-in for a picture of an ID, marked SAMPLE across it: the mock
+ * has no real documents, and the review sheet needs something to show.
+ */
+function sampleId(side: string, kind: string, name: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 856 540">
+<rect width="856" height="540" rx="28" fill="#eef1ee"/><rect x="32" y="32" width="792" height="64" rx="10" fill="#4f6f5b"/>
+<text x="56" y="74" font-family="sans-serif" font-size="30" font-weight="700" fill="#fff">${kind.toUpperCase()} · ${side.toUpperCase()}</text>
+${side === "back" ? "" : `<rect x="56" y="136" width="190" height="240" rx="10" fill="#c9cfc9"/><text x="290" y="190" font-family="sans-serif" font-size="34" fill="#1f2a22">${name}</text>`}
+<text x="428" y="460" text-anchor="middle" font-family="sans-serif" font-size="96" font-weight="700" fill="#b4232a" fill-opacity="0.35" transform="rotate(-12 428 400)">SAMPLE</text>
+</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export function seed(now: number): MockState {
   const at = (days: number, hours = 0, minutes = 0) => now - ((days * 24 + hours) * 60 + minutes) * 60_000;
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -73,9 +98,35 @@ export function seed(now: number): MockState {
 
   /* ---- The catalogue ---- */
 
-  const item = (i: Omit<StoreItem, "games" | "tokenId" | "createdAt" | "updatedAt"> & { createdDaysAgo: number }): StoreItem => {
+  // A Lagos day `days` from today: 00:00 on it, or 23:59 when it's a season's last.
+  const lagosDay = (days: number, last = false) => {
+    const midnight = Math.floor((now + 3_600_000) / 86_400_000) * 86_400_000 - 3_600_000 + days * 86_400_000;
+    return iso(last ? midnight + 86_400_000 - 60_000 : midnight);
+  };
+  // The same ids as the website's mock, so the two tell one story. One running, one over, a long one, one to come.
+  const seasons: HederaSeason[] = [
+    { id: "easter-2027", name: "Easter 2027", gameSeasonId: "EASTER27", startsAt: lagosDay(110), endsAt: lagosDay(140, true), createdAt: ago(2) },
+    { id: "christmas-2026", name: "Christmas 2026", gameSeasonId: "XMAS26", startsAt: lagosDay(-7), endsAt: lagosDay(38, true), createdAt: ago(12) },
+    { id: "new-yam-2026", name: "New Yam Festival 2026", gameSeasonId: "NEWYAM26", startsAt: lagosDay(-40), endsAt: lagosDay(-4, true), createdAt: ago(30) },
+    { id: "season-1", name: "Season 1", gameSeasonId: "S1", startsAt: lagosDay(-60), endsAt: lagosDay(120, true), createdAt: ago(45) },
+  ];
+  const tag = (id: string): SeasonRef => {
+    const found = seasons.find((x) => x.id === id);
+    if (!found) throw new Error(`No season ${id}`);
+    return { id: found.id, name: found.name, gameSeasonId: found.gameSeasonId, startsAt: found.startsAt, endsAt: found.endsAt };
+  };
+
+  const item = (
+    i: Omit<StoreItem, "family" | "familyName" | "games" | "tokenId" | "createdAt" | "updatedAt"> & {
+      family: (typeof MOCK_COLLECTIONS)[number]["family"];
+      createdDaysAgo: number;
+    },
+  ): StoreItem => {
     const { createdDaysAgo, ...rest } = i;
-    return { ...rest, games: [GAME], tokenId: MOCK_COLLECTIONS[i.family], createdAt: ago(createdDaysAgo), updatedAt: ago(Math.max(0, createdDaysAgo - 2)) };
+    const { name: familyName, tokenId } = MOCK_COLLECTIONS.find((c) => c.family === i.family) ?? MOCK_COLLECTIONS[0];
+    // In a season, the season's dates are its window.
+    const window = rest.season ? { saleStartsAt: null, saleEndsAt: null } : {};
+    return { ...rest, ...window, familyName, games: [GAME], tokenId, createdAt: ago(createdDaysAgo), updatedAt: ago(Math.max(0, createdDaysAgo - 2)) };
   };
   const live = (days: number) => ({ published: true, publishedAt: ago(days), saleStartsAt: null });
   const items: StoreItem[] = [
@@ -93,6 +144,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 46,
+      season: tag("christmas-2026"),
       createdDaysAgo: 9,
     }),
     item({
@@ -109,6 +161,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 368,
+      season: tag("christmas-2026"),
       createdDaysAgo: 9,
     }),
     item({
@@ -116,7 +169,7 @@ export function seed(now: number): MockState {
       name: "Nze Ugwuoke: Harvest Garb",
       description: "The elder's garb from the new yam festival, on sale for a short time.",
       family: "skin",
-      rarity: "rare",
+      rarity: "epic",
       image: "/assets/characters/Nze-Ugwuoke.png",
       imageAlt: "Nze Ugwuoke in the Harvest Garb skin",
       access: "sale",
@@ -125,6 +178,7 @@ export function seed(now: number): MockState {
       saleEndsAt: "2026-12-05T22:59:00.000Z",
       ...live(3),
       sold: 21,
+      season: tag("new-yam-2026"),
       createdDaysAgo: 8,
     }),
     item({
@@ -132,7 +186,7 @@ export function seed(now: number): MockState {
       name: "Twinfang",
       description: "Omalicha's pistol and blade, finished in black iron.",
       family: "weapon",
-      rarity: "rare",
+      rarity: "legendary",
       image: "",
       imageAlt: "Omalicha holding the Twinfang pistol and blade",
       access: "sale",
@@ -141,6 +195,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 9,
+      season: tag("christmas-2026"),
       createdDaysAgo: 8,
     }),
     item({
@@ -157,6 +212,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 14,
+      season: tag("season-1"),
       createdDaysAgo: 8,
     }),
     item({
@@ -164,7 +220,7 @@ export function seed(now: number): MockState {
       name: "Ogbun'abali",
       description: "The god of the night, as a character in the arena. A limited edition of 250, with no advantage in a match.",
       family: "character",
-      rarity: "legendary",
+      rarity: "mythic",
       image: "/assets/characters/ogbunabali.png",
       imageAlt: "Ogbun'abali",
       access: "sale",
@@ -173,6 +229,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 250,
+      season: tag("season-1"),
       createdDaysAgo: 9,
     }),
     item({
@@ -180,7 +237,7 @@ export function seed(now: number): MockState {
       name: "Soma: First Light",
       description: "Free to every player who links a Hedera wallet.",
       family: "skin",
-      rarity: "common",
+      rarity: "epic",
       image: "/assets/characters/soma-3d.png",
       imageAlt: "Soma in the First Light skin",
       access: "free",
@@ -189,6 +246,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 212,
+      season: tag("season-1"),
       createdDaysAgo: 10,
     }),
     item({
@@ -196,7 +254,7 @@ export function seed(now: number): MockState {
       name: "Founder's Staff",
       description: "Nze's staff from the founding of the shrine. Free to every player who links a Hedera wallet.",
       family: "weapon",
-      rarity: "common",
+      rarity: "epic",
       image: "/assets/characters/Nze-Ugwuoke.png",
       imageAlt: "Nze Ugwuoke holding the Founder's Staff",
       access: "free",
@@ -205,6 +263,7 @@ export function seed(now: number): MockState {
       saleEndsAt: null,
       ...live(3),
       sold: 187,
+      season: null,
       createdDaysAgo: 10,
     }),
     // Admin-only states: a draft, a scheduled sale, one taken off the store, a claim window that closed.
@@ -224,6 +283,7 @@ export function seed(now: number): MockState {
       publishedAt: null,
       saleStartsAt: null,
       sold: 0,
+      season: tag("christmas-2026"),
       createdDaysAgo: 1,
     }),
     item({
@@ -242,6 +302,7 @@ export function seed(now: number): MockState {
       publishedAt: ago(0, 6),
       saleStartsAt: ahead(5),
       sold: 0,
+      season: tag("christmas-2026"),
       createdDaysAgo: 2,
     }),
     item({
@@ -249,7 +310,7 @@ export function seed(now: number): MockState {
       name: "Soma: Harmattan Wrap",
       description: "Soma, wrapped against the dry season wind.",
       family: "skin",
-      rarity: "rare",
+      rarity: "epic",
       image: "/assets/characters/soma-3d.png",
       imageAlt: "Soma in the Harmattan Wrap skin",
       access: "sale",
@@ -260,6 +321,7 @@ export function seed(now: number): MockState {
       publishedAt: ago(3),
       saleStartsAt: null,
       sold: 4,
+      season: null,
       createdDaysAgo: 6,
     }),
     item({
@@ -267,7 +329,7 @@ export function seed(now: number): MockState {
       name: "Ogbun'abali: Testnet Founder",
       description: "For the players who linked a wallet in the first days of testnet. The claim window has closed.",
       family: "character",
-      rarity: "rare",
+      rarity: "epic",
       image: "/assets/characters/ogbunabali.png",
       imageAlt: "Ogbun'abali, the Testnet Founder edition",
       access: "free",
@@ -278,7 +340,43 @@ export function seed(now: number): MockState {
       publishedAt: ago(3),
       saleStartsAt: null,
       sold: 239,
+      season: tag("season-1"),
       createdDaysAgo: 4,
+    }),
+    // Trophies: the game awards them, and the player claims one on the website.
+    item({
+      id: "bs-trophy-lagos-champion",
+      name: "Lagos Weekly Champion",
+      description: "For winning a Lagos Weekly Clash. Earned in the arena, never sold.",
+      family: "trophy",
+      rarity: "legendary",
+      image: "/assets/characters/ogbunabali.png",
+      imageAlt: "The Lagos Weekly Champion trophy",
+      access: "earned",
+      price: null,
+      supply: null,
+      saleEndsAt: null,
+      ...live(3),
+      sold: 3,
+      season: null,
+      createdDaysAgo: 5,
+    }),
+    item({
+      id: "bs-trophy-first-trial",
+      name: "First Trial",
+      description: "For finishing a first tournament. Earned in the arena, never sold.",
+      family: "trophy",
+      rarity: "epic",
+      image: "/assets/characters/soma-3d.png",
+      imageAlt: "The First Trial trophy",
+      access: "earned",
+      price: null,
+      supply: null,
+      saleEndsAt: null,
+      ...live(3),
+      sold: 58,
+      season: tag("season-1"),
+      createdDaysAgo: 5,
     }),
   ];
 
@@ -337,7 +435,13 @@ export function seed(now: number): MockState {
       wallet: W.ifeanyi,
       identity: {
         state: "submitted",
-        details: { fullName: "Ifeanyi Chukwuma Okonkwo", dateOfBirth: "1998-04-12", idType: "nin", idLast4: "4417" },
+        details: {
+          fullName: "Ifeanyi Chukwuma Okonkwo", dateOfBirth: "1998-04-12", idType: "nin", idNumber: "70318524417",
+          pictures: {
+            front: sampleId("front", "NIN", "Ifeanyi Chukwuma Okonkwo"),
+            back: sampleId("back", "NIN", ""),
+          },
+        },
         submittedAt: ago(0, 5),
       },
       status: "awaitingApproval",
@@ -375,7 +479,13 @@ export function seed(now: number): MockState {
       wallet: W.tunde,
       identity: {
         state: "verified",
-        details: { fullName: "Babatunde Olumide Bakare", dateOfBirth: "2001-09-30", idType: "drivers", idLast4: "0832" },
+        details: {
+          fullName: "Babatunde Olumide Bakare", dateOfBirth: "2001-09-30", idType: "drivers", idNumber: "ABJ48210AB32",
+          pictures: {
+            front: sampleId("front", "Driver's licence", "Babatunde Olumide Bakare"),
+            back: sampleId("back", "Driver's licence", ""),
+          },
+        },
         submittedAt: ago(0, 20),
         reviewedBy: "Sophia Ahuoyiza",
         reviewedAt: ago(0, 18),
@@ -428,7 +538,12 @@ export function seed(now: number): MockState {
       wallet: W.zainab,
       identity: {
         state: "verified",
-        details: { fullName: "Zainab Hauwa Musa", dateOfBirth: "1999-01-17", idType: "passport", idLast4: "5521" },
+        details: {
+          fullName: "Zainab Hauwa Musa", dateOfBirth: "1999-01-17", idType: "passport", idNumber: "B03875521",
+          pictures: {
+            front: sampleId("photo page", "Passport", "Zainab Hauwa Musa"),
+          },
+        },
         submittedAt: ago(7, 2),
         reviewedBy: "Sophia Ahuoyiza",
         reviewedAt: ago(7),
@@ -450,7 +565,7 @@ export function seed(now: number): MockState {
       wallet: W.funmi,
       identity: {
         state: "rejected",
-        details: { fullName: "Funmi Adeyemi", dateOfBirth: "2000-06-03", idType: "voters", idLast4: "7790" },
+        details: { fullName: "Funmi Adeyemi", dateOfBirth: "2000-06-03", idType: "voters", idNumber: "90F5B1E8D4295647790" },
         submittedAt: ago(7, 6),
         reviewedBy: "Sophia Ahuoyiza",
         reviewedAt: ago(7, 1),
@@ -512,6 +627,7 @@ export function seed(now: number): MockState {
       via: "purchase",
       item: "Kaira: Nightveil",
       reference: "HO-20931",
+      order: { id: "ord-20931", paid: { amount: 34.62, currency: "HBAR" } },
       idempotencyKey: "order:HO-20931:mint",
       player: P.tunde,
       wallet: W.tunde.accountId,
@@ -674,8 +790,65 @@ export function seed(now: number): MockState {
     move("fees", -1.36, "Network fees: 41 mints, 6 transfers", at(1)),
   ];
 
+  /* ---- Bundles: one on the store, one whose item sold out, one still a draft ---- */
+
+  const bundles: StoreBundle[] = [
+    {
+      id: "bundle-christmas-2026",
+      name: "Christmas Pack 2026",
+      description: "The three Christmas exclusives together: Soma's Ember Robes, Kaira's Nightveil and the Twinfang.",
+      image: null,
+      imageAlt: "Soma, Kaira and Omalicha in their Christmas exclusives",
+      season: tag("christmas-2026"),
+      assetIds: ["bs-skin-soma-ember", "bs-skin-kaira-nightveil", "bs-weapon-twinfang"],
+      price: { amount: 13500, currency: "NGN" },
+      // In a season: its dates rule.
+      saleEndsAt: null,
+      published: true,
+      publishedAt: ago(5),
+      sold: 14,
+      createdAt: ago(6),
+      updatedAt: ago(5),
+    },
+    {
+      id: "bundle-gods-of-the-night",
+      name: "Gods of the Night",
+      description: "Ogbun'abali with Kaira's Nightveil.",
+      image: null,
+      imageAlt: "Ogbun'abali and Kaira",
+      season: tag("season-1"),
+      assetIds: ["bs-character-ogbunabali", "bs-skin-kaira-nightveil"],
+      price: { amount: 18000, currency: "NGN" },
+      saleEndsAt: null,
+      published: true,
+      publishedAt: ago(8),
+      sold: 31,
+      createdAt: ago(8),
+      updatedAt: ago(8),
+    },
+    {
+      id: "bundle-arena-starter",
+      name: "Arena Starter",
+      description: "The Beast and the Twinfang, for a first night in the arena.",
+      // No cover: the admin has no Beast picture of its own (the website does), and a draft is where one gets added.
+      image: null,
+      imageAlt: "The Beast and the Twinfang",
+      season: tag("season-1"),
+      assetIds: ["bs-character-the-beast", "bs-weapon-twinfang"],
+      price: { amount: 9000, currency: "NGN" },
+      saleEndsAt: null,
+      published: false,
+      publishedAt: null,
+      sold: 0,
+      createdAt: ago(1),
+      updatedAt: ago(1),
+    },
+  ];
+
   return {
     items,
+    seasons,
+    bundles,
     payouts,
     jobs,
     treasury: {
@@ -689,10 +862,8 @@ export function seed(now: number): MockState {
       hbarRateUpdatedAt: ago(10),
       updatedAt: ago(10),
     },
-    collections: (["skin", "weapon", "character"] as const).map((family) => ({
-      family,
-      name: { skin: "Skins", weapon: "Weapons", character: "Characters" }[family],
-      tokenId: MOCK_COLLECTIONS[family],
+    collections: MOCK_COLLECTIONS.map((c) => ({
+      ...c,
       recognisedBy: GAME,
       metadataUri: null,
       items: null,

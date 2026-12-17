@@ -148,8 +148,8 @@ function Overview({ t, region, hedera }: { t: Tournament; region: string; hedera
               title="HBAR prizes"
               description={
                 <>
-                  {formatHbar(hbarTotal)} from the treasury, each place approved on{" "}
-                  <Link href="/hedera/payouts" className="font-medium text-signal hover:underline">
+                  {formatHbar(hbarTotal)} from the {hedera.prizeWallet}, each place approved or paid by hand on{" "}
+                  <Link href="/hedera/finance/payouts" className="font-medium text-signal hover:underline">
                     Payouts
                   </Link>
                   . Change the amounts in Settings.
@@ -174,6 +174,7 @@ function Overview({ t, region, hedera }: { t: Tournament; region: string; hedera
           <dl className="grid grid-cols-2 gap-4">
             <Fact label="Region">{region}</Fact>
             <Fact label="Format">1v1, single elimination</Fact>
+            {t.requiresExclusive !== undefined && <Fact label="Entry">{t.requiresExclusive ? "Hedera exclusive owners only" : "Open to every player"}</Fact>}
             {hedera && <Fact label="Prize paid in">{PRIZE_TYPE[prize.type].label}</Fact>}
             {paysCash && <Fact label="Prize pool">{formatNaira(t.prizePool)}</Fact>}
             {prize.type !== "cash" && <Fact label="HBAR prizes">{formatHbar(hbarTotal)}</Fact>}

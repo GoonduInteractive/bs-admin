@@ -1,24 +1,28 @@
 import { HEDERA_LIVE, HEDERA_MANUAL_PAYOUTS, requireHedera } from "@/lib/hedera/mode";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PageHeader } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
 import { getPayouts, getTreasuryAccount, hederaReady } from "@/lib/api/hedera";
 import { formatCount, formatHbar } from "@/lib/format";
+import { cantSendPrizes, prizeFunds, prizeWalletName } from "@/lib/hedera/finance";
 import { approvalBlocker, identityStatus } from "@/lib/hedera/payouts";
-import { RefreshWhile } from "../refresh-while";
+import { RefreshWhile } from "../../refresh-while";
 import { PayoutsTable, type PayoutRow } from "./payouts-table";
 
-export const metadata: Metadata = { title: "Payouts" };
+export const metadata: Metadata = { title: "Payouts · Finance" };
 
 /** Lagos month of an instant, "2026-11". */
 const month = (at: string) => new Date(Date.parse(at) + 3_600_000).toISOString().slice(0, 7);
 
 /**
+ * Finance's Payouts tab (Glory, 2026-12-08: the payout page belongs in
+ * Finance; it was its own page at /hedera/payouts, which redirects here).
  * Tournament prizes paid in HBAR. Results come from the game backend; above
- * the threshold the winner completes a light identity check; then an admin
- * approves and the Hedera service sends the HBAR from the treasury to the
- * winner's verified wallet. Nothing is sent without an approval here.
+ * the threshold the winner completes a light identity check; then they're
+ * paid, to the winner's verified wallet only, one of two ways on either
+ * network (the user, 2026-12-15): an admin approves and the Hedera service
+ * sends it, or an admin pays it from their own wallet and records it here.
+ * Testnet sends from its test wallet, mainnet from the Payout wallet.
  */
 export default async function PayoutsPage() {
   requireHedera();
@@ -37,23 +41,19 @@ export default async function PayoutsPage() {
   const thisMonth = month(new Date().toISOString());
   const sent = rows.filter((r) => r.status === "sent" && r.sentAt && month(r.sentAt) === thisMonth);
   const sum = (list: PayoutRow[]) => list.reduce((s, r) => s + r.hbar, 0);
-  const free = treasury.balance - treasury.committed.sending;
+  const wallet = prizeWalletName(treasury);
+  const free = prizeFunds(treasury);
 
   return (
     <>
-      <PageHeader
-        title="Payouts"
-        description={
-          <>
-            HBAR tournament prizes. Each one needs an approval here and goes only to the winner&apos;s verified wallet. Prizes over{" "}
-            {formatHbar(threshold)} need the winner&apos;s identity check first (
-            <Link href="/hedera/treasury" className="font-medium text-signal hover:underline">
-              change it on Treasury
-            </Link>
-            ).
-          </>
-        }
-      />
+      <p className="text-sm text-muted-foreground">
+        HBAR tournament prizes, paid to the winner&apos;s verified wallet only. Approve one and it&apos;s sent from the {wallet}, or pay it yourself and record it with Paid by
+        hand. Prizes over {formatHbar(threshold)} need the winner&apos;s identity check first (
+        <Link href="/hedera/finance" className="font-medium text-signal hover:underline">
+          change it on Overview
+        </Link>
+        ).
+      </p>
 
       <RefreshWhile active={rows.some((r) => r.status === "sending")} />
 
@@ -62,7 +62,7 @@ export default async function PayoutsPage() {
           label="Ready to approve"
           value={formatCount(ready.length)}
           tone={ready.length ? "warning" : "default"}
-          footer={`${formatHbar(sum(ready))} · the treasury has ${formatHbar(free)} free`}
+          footer={`${formatHbar(sum(ready))}${free === null ? "" : ` · the ${wallet} has ${formatHbar(free)} free`}`}
         />
         <StatCard
           label="Identity checks to review"
@@ -74,7 +74,12 @@ export default async function PayoutsPage() {
         <StatCard label="Sent this month" value={formatHbar(sum(sent))} footer={`${formatCount(sent.length)} ${sent.length === 1 ? "prize" : "prizes"}`} />
       </div>
 
-      <PayoutsTable rows={rows} network={treasury.network} free={free} can={{ rejectAndRetry: HEDERA_LIVE, payByHand: HEDERA_MANUAL_PAYOUTS }} />
+      <PayoutsTable
+        rows={rows}
+        network={treasury.network}
+        from={{ name: wallet, accountId: treasury.prizes.accountId, free, cantSend: cantSendPrizes(treasury) }}
+        can={{ rejectAndRetry: HEDERA_LIVE, payByHand: HEDERA_MANUAL_PAYOUTS }}
+      />
     </>
   );
 }

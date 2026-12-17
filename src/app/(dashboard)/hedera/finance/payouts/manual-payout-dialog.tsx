@@ -11,13 +11,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatHbar } from "@/lib/format";
 import { ordinal } from "@/lib/tournaments";
 import type { PrizePayout } from "@/types/hedera";
-import { payPayoutManuallyAction } from "../actions";
+import { payPayoutManuallyAction } from "../../actions";
 
 /**
- * The fallback when the automated payout can't go (the team, 2026-11-23): the
- * admin sends the HBAR from their own wallet, outside this admin, then records
- * the transfer here and the payout is marked sent. The server checks the
- * fields again; its refusal shows under the form.
+ * The other way to pay a prize (the team, 2026-11-23; either way, any time,
+ * the user, 2026-12-15): the admin sends the HBAR from their own wallet,
+ * outside this admin, then records the transfer here and the payout is marked
+ * sent. The server checks the fields again; its refusal shows under the form.
  */
 export function ManualPayoutDialog({
   payout,
@@ -67,7 +67,7 @@ export function ManualPayoutDialog({
           <DialogHeader>
             <DialogTitle>Record a payout paid by hand</DialogTitle>
             <DialogDescription>
-              For when the automatic payout can&apos;t go. Send {formatHbar(payout.hbar)} from your own wallet to {payout.wallet?.accountId}, {payout.player.name}&apos;s
+              Send {formatHbar(payout.hbar)} from your own wallet to {payout.wallet?.accountId}, {payout.player.name}&apos;s
               verified wallet, for {payout.tournament.name}, {ordinal(payout.place)} place. Then paste the transfer here and it&apos;s marked as sent.
             </DialogDescription>
           </DialogHeader>
@@ -100,7 +100,7 @@ export function ManualPayoutDialog({
                   setError(null);
                 }}
               />
-              <FieldDescription>Your wallet&apos;s account. It goes on the record, so the treasury can pay you back.</FieldDescription>
+              <FieldDescription>Your wallet&apos;s account. It goes on the record, so Goondu can pay you back.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="manual-note">Note (optional)</FieldLabel>
@@ -109,7 +109,7 @@ export function ManualPayoutDialog({
                 rows={2}
                 maxLength={300}
                 value={note}
-                placeholder="The Hedera service was down for the weekend"
+                placeholder="Anything to keep on the record"
                 onChange={(e) => setNote(e.target.value)}
               />
             </Field>

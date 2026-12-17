@@ -16,11 +16,12 @@ import type { TreasurySettings } from "@/types/hedera";
 import { saveTreasurySettingsAction } from "../actions";
 
 /**
- * What an admin sets: when the balance warns, which prizes need an identity
- * check, the HBAR checkout discount, and the naira rate behind every quote
- * (by hand, or following the market).
+ * What an admin sets for Finance: when the Operator wallet warns, which prizes
+ * need an identity check, the HBAR checkout discount, and the naira rate
+ * behind every quote (by hand, or following the market). One API record
+ * (`/v1/admin/hedera/settings`), so one form, on the Overview tab.
  */
-export function TreasuryForm({ settings, rateUpdatedAt }: { settings: TreasurySettings; rateUpdatedAt: string | null }) {
+export function SettingsForm({ settings, rateUpdatedAt }: { settings: TreasurySettings; rateUpdatedAt: string | null }) {
   const [saving, start] = useTransition();
   const form = useForm<TreasurySettingsInput>({ resolver: zodResolver(treasurySettingsSchema), defaultValues: settings });
   const { errors, isDirty } = form.formState;
@@ -34,7 +35,7 @@ export function TreasuryForm({ settings, rateUpdatedAt }: { settings: TreasurySe
       const res = await saveTreasurySettingsAction(values);
       if ("error" in res) toast.error(res.error);
       else {
-        toast.success("Treasury settings saved");
+        toast.success("Finance settings saved");
         form.reset(values);
       }
     }),
@@ -45,9 +46,11 @@ export function TreasuryForm({ settings, rateUpdatedAt }: { settings: TreasurySe
       <form onSubmit={onSubmit} noValidate>
         <FieldGroup>
           <Field data-invalid={!!errors.alertBelow}>
-            <FieldLabel htmlFor="alertBelow">Warn below (HBAR)</FieldLabel>
+            <FieldLabel htmlFor="alertBelow">Operator wallet: warn below (HBAR)</FieldLabel>
             <Input id="alertBelow" type="number" inputMode="decimal" min={0} step="any" className="h-10 tabular" aria-invalid={!!errors.alertBelow} {...form.register("alertBelow")} />
-            <FieldDescription>Under this, every admin sees a warning in the bell. Leave room for the prizes waiting to be approved.</FieldDescription>
+            <FieldDescription>
+              When the Operator wallet drops under this, every admin sees a warning in the bell. Minting and other transactions fail once it runs out.
+            </FieldDescription>
             <FieldError errors={[errors.alertBelow]} />
           </Field>
           <Field data-invalid={!!errors.identityThreshold}>

@@ -1,6 +1,6 @@
 "use client";
 
-import { Star, Trophy } from "lucide-react";
+import { LockKeyhole, Star, Trophy } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 import { DataTable, type Column, type Filter } from "@/components/shared/data-table";
@@ -35,6 +35,7 @@ function columnsFor(names: Record<string, string>): Column<Tournament>[] {
           <span className="flex items-center gap-1.5 font-medium">
             {t.name}
             {t.featured && <Star className="size-3.5 fill-amber text-amber" aria-label="Featured" />}
+            {t.requiresExclusive && <LockKeyhole className="size-3.5 text-muted-foreground" aria-label="Needs a Hedera exclusive to enter" />}
           </span>
           <span className="block text-xs text-muted-foreground">{regionName(t.region, names)} · 1v1</span>
         </span>

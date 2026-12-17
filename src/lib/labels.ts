@@ -19,15 +19,18 @@ import type {
   TransactionType,
 } from "@/types";
 import type {
-  AssetFamily,
   AssetRarity,
+  BundleState,
   IdentityStatus,
   IdentitySubmission,
   JobAction,
   JobKind,
   JobProblem,
   JobStatus,
+  MintStatus,
   PayoutStatus,
+  SeasonStatus,
+  StoreItem,
   StoreItemState,
   TournamentPrizeType,
   TreasuryMovementKind,
@@ -82,6 +85,7 @@ export const TRANSACTION_TYPE: Record<TransactionType, string> = {
   merch: "Merch sale",
   comic: "Comic sale",
   order: "Store order",
+  gameStore: "Game store sale",
   tournamentEntry: "Tournament entry",
   prizePayout: "Prize payout",
   refund: "Refund",
@@ -237,23 +241,43 @@ export const ROUND: Record<RoundKey, string> = {
 
 export const STORE_ITEM_STATE: Record<StoreItemState, Labelled> = {
   draft: { label: "Draft", tone: "neutral", hint: "Never been on the store" },
-  scheduled: { label: "Scheduled", tone: "info", hint: "Published; the sale window hasn't opened yet" },
+  scheduled: { label: "Scheduled", tone: "info", hint: "Published; its sale window or its season hasn't opened yet" },
   live: { label: "On the store", tone: "success" },
   soldOut: { label: "Sold out", tone: "warning", hint: "The whole edition has gone to players" },
-  ended: { label: "Ended", tone: "neutral", hint: "The sale window has closed" },
+  ended: { label: "Ended", tone: "neutral", hint: "Its sale window has closed, or its season has ended" },
   unpublished: { label: "Unpublished", tone: "neutral", hint: "Taken off the store. Players who have it keep it." },
 };
 
-export const ASSET_FAMILY: Record<AssetFamily, string> = { skin: "Skin", weapon: "Weapon", character: "Character" };
+/** An item's status. A trophy is never on the store: published, the players who earned it can claim it. */
+export const itemStateLabel = (item: Pick<StoreItem, "access">, state: StoreItemState): Labelled =>
+  item.access === "earned" && state === "live" ? { label: "Claimable", tone: "success", hint: "Players the game awarded it to can claim it on the website" } : STORE_ITEM_STATE[state];
 
-/** The collection each family mints into, as the admin reads it. */
-export const ASSET_COLLECTION: Record<AssetFamily, string> = { skin: "Skins", weapon: "Weapons", character: "Characters" };
+export const BUNDLE_STATE: Record<BundleState, Labelled> = {
+  draft: { label: "Draft", tone: "neutral", hint: "Never been on the store" },
+  scheduled: { label: "Scheduled", tone: "info", hint: "Published; its season hasn't started" },
+  live: { label: "On the store", tone: "success" },
+  itemOff: { label: "Item off the store", tone: "warning", hint: "Published, but one of its items isn't on the store, so it can't be sold" },
+  soldOut: { label: "Sold out", tone: "warning", hint: "One of its items has sold out" },
+  ended: { label: "Ended", tone: "neutral", hint: "Its sale window has closed, or its season has ended" },
+  unpublished: { label: "Unpublished", tone: "neutral", hint: "Taken off the store. Players who bought it keep its items." },
+};
+
+/** A season against today: its items sell only while it runs. */
+export const SEASON_STATUS: Record<SeasonStatus, Labelled> = {
+  upcoming: { label: "Upcoming", tone: "info", hint: "Its items go on the store on its first day" },
+  running: { label: "Running", tone: "success", hint: "Its published items are on the store" },
+  ended: { label: "Ended", tone: "neutral", hint: "Nothing in it sells any more. Players keep what they have." },
+};
+
+/** How players get an exclusive. */
+export const ASSET_ACCESS: Record<StoreItem["access"], string> = { sale: "For sale", free: "Free on wallet link", earned: "Earned in the game" };
 
 export const ASSET_RARITY: Record<AssetRarity, Labelled> = {
   common: { label: "Common", tone: "neutral" },
-  rare: { label: "Rare", tone: "info" },
+  rare: { label: "Rare", tone: "neutral" },
   epic: { label: "Epic", tone: "brand" },
   legendary: { label: "Legendary", tone: "warning" },
+  mythic: { label: "Mythic", tone: "info" },
 };
 
 export const PRIZE_TYPE: Record<TournamentPrizeType, { label: string; body: string }> = {
@@ -316,4 +340,12 @@ export const MOVEMENT_KIND: Record<TreasuryMovementKind, string> = {
   refund: "Refund",
   fees: "Network fees",
   topUp: "Top-up",
+};
+
+/** An exclusive on Finance, Treasury: where its NFTs stand. */
+export const MINT_STATUS: Record<MintStatus, Labelled> = {
+  minted: { label: "Minted", tone: "success" },
+  notMinted: { label: "Not minted yet", tone: "neutral", hint: "It mints when a player buys or claims it" },
+  failed: { label: "Mint failed", tone: "danger", hint: "Retry it from Hedera jobs" },
+  noCollection: { label: "No collection", tone: "warning", hint: "Its family has no HTS token yet, so it can't mint. Create one on Game store." },
 };

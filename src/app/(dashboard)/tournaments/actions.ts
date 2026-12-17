@@ -41,6 +41,8 @@ export async function saveTournamentAction(slug: string | null, input: Tournamen
   const prizeType = HEDERA_TOURNAMENT_PRIZES ? v.prizeType : "cash";
 
   const existing = slug ? await getTournament(slug) : null;
+  // Off, the form has no switch for it either: a gated tournament stays gated.
+  const requiresExclusive = HEDERA_TOURNAMENT_PRIZES ? v.requiresExclusive : !!existing?.requiresExclusive;
   const all = await getTournaments();
   const newSlug = existing?.slug ?? slugify(v.name);
   if (!existing && all.some((t) => t.slug === newSlug)) {
@@ -79,6 +81,8 @@ export async function saveTournamentAction(slug: string | null, input: Tournamen
     bracket: existing?.bracket ?? [],
     participants: existing?.participants ?? [],
     featured: v.featured,
+    // Not sent when it's off and the API never had it.
+    ...((requiresExclusive || existing?.requiresExclusive !== undefined) && { requiresExclusive }),
     // How it pays, sent with the tournament (`prize_paid_in`, `hbar_pool`); the API divides the HBAR
     // pool by the split itself. Without the prize fields nothing is sent, and the API keeps what it had.
     ...(HEDERA_TOURNAMENT_PRIZES && {

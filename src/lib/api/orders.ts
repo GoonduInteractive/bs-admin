@@ -52,7 +52,7 @@ const apiItem = z.object({
       color: z.string().nullish(),
       size: z.union([z.string(), z.number()]).nullish(),
       fulfillment: z.string().nullish(),
-      product: z.object({ title: z.string().nullish(), cover_image_url: z.string().nullish() }).nullish(),
+      product: z.object({ title: z.string().nullish(), cover_image_url: z.string().nullish(), type: z.string().nullish() }).nullish(),
     })
     .nullish(),
 });
@@ -105,25 +105,42 @@ const API_TXN_STATUS = { initiated: "pending", pending: "pending", succeeded: "s
 const apiTransaction = z.object({
   direction: z.enum(["credit", "debit"]),
   status: z.enum(["pending", "initiated", "succeeded", "failed"]),
-  purpose: z.enum(["order", "tournament_entry"]),
+  purpose: z.enum(["order", "tournament_entry", "hedera_order"]),
   provider: paymentProvider,
   provider_ref: z.string(),
   amount_minor: z.coerce.number(),
   created_at: z.string(),
   order_id: z.string().nullish(),
   tournament_id: z.string().nullish(),
+  // What it paid for, by name, and a game store order's number ("HO-35"). The number isn't in the spec yet.
+  payment_for: z.string().nullish(),
+  order_ref: z.string().nullish(),
   customer: z.object({ full_name: z.string(), email: z.string() }).nullish(),
+  // NOWPayments' side of a crypto payment (2026-12-10): what was asked, in what, and what arrived.
+  pay_amount: z.string().nullish(),
+  pay_currency: z.string().nullish(),
+  actually_paid: z.string().nullish(),
 });
+
+/** What the player sent in crypto: what arrived when it says, else what was asked. */
+function paidIn(t: z.output<typeof apiTransaction>): Transaction["paidIn"] {
+  const amount = Number(t.actually_paid || t.pay_amount);
+  if (!t.pay_currency || !Number.isFinite(amount) || amount <= 0) return undefined;
+  return { amount, currency: t.pay_currency.toUpperCase() };
+}
 
 /* ---- Mapping ----------------------------------------------------------- */
 
 function toLine(i: z.output<typeof apiItem>): OrderLine {
   const product = i.variant?.product;
   const image = i.image ?? product?.cover_image_url;
-  // Digital is an online comic, read in the reader: nothing to ship.
+  // Digital is an online comic, read in the reader: nothing to ship. A
+  // product typed `comic` that ships is the print edition (`type` read if
+  // the order sends it); anything else is merch.
   const online = i.variant?.fulfillment === "digital";
+  const comic = online || product?.type === "comic";
   return {
-    ...(online ? { kind: "comic" as const, format: "online" as const } : { kind: "product" as const }),
+    ...(comic ? { kind: "comic" as const, format: online ? ("online" as const) : ("physical" as const) } : { kind: "product" as const }),
     refId: i.sku ?? "",
     name: i.name ?? product?.title ?? i.sku ?? "—",
     ...(image && { image }),
@@ -176,19 +193,24 @@ function toOrder(o: ApiOrder): Order {
   };
 }
 
+/** Money in, by what it paid for. */
+const PAID_FOR = { order: "order", tournament_entry: "tournamentEntry", hedera_order: "gameStore" } as const satisfies Record<string, Transaction["type"]>;
+
 function toTransaction(t: z.output<typeof apiTransaction>, i: number): Transaction {
   const tournament = t.purpose === "tournament_entry";
   return {
     // The API's ledger rows carry no id of their own; the provider's reference is the closest.
     id: `${t.provider_ref}-${i}`,
     reference: t.provider_ref,
-    type: t.direction === "debit" ? (tournament ? "prizePayout" : "refund") : tournament ? "tournamentEntry" : "order",
+    type: t.direction === "debit" ? (tournament ? "prizePayout" : "refund") : PAID_FOR[t.purpose],
     direction: t.direction === "credit" ? "in" : "out",
     amount: naira(t.amount_minor),
     status: API_TXN_STATUS[t.status],
     method: API_PROVIDER[t.provider],
     party: { name: t.customer?.full_name ?? "Unknown", email: t.customer?.email ?? "" },
     ...((t.order_id || t.tournament_id) && { relatedId: (t.order_id || t.tournament_id)! }),
+    ...(t.purpose === "hedera_order" && { hederaOrder: { item: t.payment_for || null, reference: t.order_ref || null } }),
+    ...(paidIn(t) && { paidIn: paidIn(t) }),
     createdAt: t.created_at,
   };
 }
